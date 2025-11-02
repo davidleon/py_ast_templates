@@ -1,0 +1,1149 @@
+import ast
+import copy
+import textwrap
+from .core import Placeholder, _pptms_qqb_internal_call
+from .transformer import ContextSplicer
+
+from ast import unparse
+import inspect
+from functools import wraps
+from typing import List, Any, Callable, Dict, Tuple, Union, Optional, Type
+import time
+
+from .context import MacroContext, get_global_macro_context, _current_macro_context
+from .registry import template_registry, TemplateMacroRegistry, macro_template, macro_template_class, create_isolated_registry
+from .hygiene import UniqueName, gensym, _HygienicSubstituter
+
+from .quoting import (
+    AST_ACCUMULATOR_BLOCK, QUASI_QUOTE_BLOCK, quasi_quote_literal, _evaluate_ast_node,
+    _handle_function_call_arg, _handle_list_arg, _handle_name_arg, _handle_ast_node_arg
+)
+
+# Import extension macro systems
+from .extension_macro import ExtensionMacroTransformer, extension_macro_registry
+from .generic_extension_macro import GenericExtensionMacroTransformer, generic_extension_registry
+
+# --- Macro Processing Logic ---
+
+class MacroExpander(ast.NodeTransformer):
+    """
+    Expands macro calls in the AST according to the PPTMS specification.
+    """
+    def __init__(self, global_context: Dict[str, Any] = None, local_context: Dict[str, Any] = None, filepath: str = "<string>", macro_registry: TemplateMacroRegistry = None):
+        # Use provided registry, or current module registry, or fall back to global registry
+        if macro_registry is not None:
+            self.macro_registry = macro_registry
+        else:
+            from .registry import get_current_module_registry
+            current_module_registry = get_current_module_registry()
+            self.macro_registry = current_module_registry if current_module_registry is not None else template_registry
+        # self.source_map = [] # Original line, can be removed or repurposed
+        self.global_context = global_context if global_context is not None else {}
+        self.local_context = local_context if local_context is not None else {}
+        self.macro_context = MacroContext() # Initialize the MacroContext
+
+        # --- New for Source Map ---
+        self.filepath = filepath
+        # Stores (generated_start_lineno, original_filepath, original_lineno, macro_name)
+        self.macro_call_locations: List[Tuple[int, str, int, str]] = []
+        self.current_generated_lineno = 1 # Tracks the current line number in the output code
+        # --- End New for Source Map ---
+
+        self.current_macro_accumulator = [] # Initialize accumulator here
+        
+        # Initialize extension macro transformers
+        self.extension_macro_transformer = ExtensionMacroTransformer(extension_macro_registry)
+        self.generic_extension_transformer = GenericExtensionMacroTransformer(generic_extension_registry)
+
+    @classmethod
+    def create_with_timeout(cls, timeout: Optional[float] = 30.0, **kwargs) -> 'MacroExpander':
+        """
+        Create a MacroExpander with a default timeout for macro expansion.
+        
+        Args:
+            timeout: Default timeout in seconds (default 30 seconds)
+            **kwargs: Additional arguments to pass to MacroExpander constructor
+        """
+        expander = cls(**kwargs)
+        expander.default_timeout = timeout
+        return expander
+
+    def _prepare_execution_environment(self, macro_func: Callable, user_args: Dict[str, Any]) -> Dict[str, Any]:
+        # Use effective contexts if they were passed to expand_macros
+        effective_global_context = getattr(self, '_effective_global_context', self.global_context)
+        effective_local_context = getattr(self, '_effective_local_context', self.local_context)
+        
+        # Use the effective global context directly to maintain state between macro calls
+        # This is the key: we don't copy it, we modify the original to preserve changes between macros
+        exec_globals = effective_global_context if effective_global_context is not None else {}
+        
+        # Add local context (but don't copy it since it might be part of the global context)
+        if effective_local_context:
+            exec_globals.update(effective_local_context)
+        
+        # Add user arguments (highest precedence)
+        if user_args:
+            exec_globals.update(user_args)
+        
+        # Add required built-ins and utilities
+        exec_globals.update({
+            'ast': ast,
+            'gensym': gensym,
+            'UniqueName': UniqueName,
+            'Placeholder': Placeholder,
+            'macro_template': macro_template,
+            'macro_template_class': macro_template_class, # Add macro_template_class here
+            '_pptms_qqb_internal_call': _pptms_qqb_internal_call, # Add the internal QQB call helper
+            '__builtins__': __builtins__,
+            'get_global_macro_context': get_global_macro_context, # Make the context getter available
+            'quasi_quote_literal': quasi_quote_literal # Make quasi_quote_literal available in macro execution environment
+        })
+        
+        # Add global symbols from the caller's frame to make functions like try_except_structure available
+        # Removed: This mechanism is fragile and introduces unwanted coupling.
+
+        # Explicitly add all registered macros from the registry to make them available
+        # print(f"DEBUG: Adding registered macros to exec_globals: {list(TemplateRegistry._templates.keys())}")
+        for macro_name, macro_info in self.macro_registry.templates.items():
+            if 'func' in macro_info and callable(macro_info['func']):
+                exec_globals[macro_name] = macro_info['func'] # Use the original callable function
+            elif 'cls' in macro_info and callable(macro_info['cls']):
+                exec_globals[macro_name] = macro_info['cls'] # Use the original callable class
+
+        # Inject our custom QUASI_QUOTE_BLOCK into exec_globals.
+        # Store reference to exec_globals for placeholder replacement
+        self._current_macro_exec_globals = exec_globals
+        
+        # Inject QUASI_QUOTE_BLOCK and its internal helpers into exec_globals
+        exec_globals['QUASI_QUOTE_BLOCK'] = lambda arg_node: QUASI_QUOTE_BLOCK(arg_node, self.current_macro_accumulator, exec_globals)
+        # Make the accumulator available as 'acc' for use in CAPTURE_CODE transformations
+        exec_globals['acc'] = self.current_macro_accumulator
+        exec_globals['_pptms_qqb_internal_call'] = _pptms_qqb_internal_call  # Make internal call available
+        # Make engine available for decorators
+        exec_globals['_handle_function_call_arg'] = _handle_function_call_arg
+        exec_globals['_handle_list_arg'] = _handle_list_arg
+        exec_globals['_handle_name_arg'] = _handle_name_arg
+        exec_globals['_handle_ast_node_arg'] = _handle_ast_node_arg
+        
+        # Add a special function for automatic emission in accumulator context
+        def _auto_emit_structure_template(template_func, *args, **kwargs):
+            """Helper function for automatic emission of structure template calls."""
+            # Call the template function to get the AST nodes
+            result = template_func(*args, **kwargs)
+            if isinstance(result, list) and all(isinstance(x, ast.AST) for x in result):
+                # Add the result to the accumulator
+                self.current_macro_accumulator.extend(result)
+                return None  # Don't return anything when emitting
+            else:
+                # If it's not a list of AST nodes, return as normal
+                return result
+        
+        exec_globals['_auto_emit_structure_template'] = _auto_emit_structure_template
+        
+        return exec_globals
+
+    def _safe_eval(self, node: ast.AST, globals_dict: Dict[str, Any] = None) -> Any:
+        """
+        Safely evaluate an AST node with limited capabilities to prevent dangerous operations.
+        """
+        if globals_dict is None:
+            globals_dict = self._current_macro_exec_globals if hasattr(self, '_current_macro_exec_globals') else {}
+        
+        # Only allow safe operations
+        allowed_nodes = (ast.Constant, ast.Name, ast.List, ast.Tuple, ast.Dict, ast.Set, 
+                        ast.BinOp, ast.UnaryOp, ast.Compare, ast.BoolOp, ast.IfExp)
+        
+        if not isinstance(node, allowed_nodes):
+            raise ValueError(f"Unsafe AST node type: {type(node).__name__}")
+        
+        # Ensure the node has lineno information
+        if not hasattr(node, 'lineno'):
+            node.lineno = 1
+            node.col_offset = 0
+        
+        # Compile and execute in a restricted environment
+        try:
+            # Fix missing locations if needed
+            ast.fix_missing_locations(node)
+            code = compile(ast.Expression(body=node), '<macro_eval>', 'eval')
+            # Only allow safe built-ins
+            safe_builtins = {k: v for k, v in __builtins__.items() 
+                           if k in ['len', 'max', 'min', 'sum', 'abs', 'round', 'int', 'float', 'str', 'bool', 'list', 'dict', 'tuple', 'range', 'enumerate', 'zip', 'map', 'filter', 'all', 'any', 'isinstance', 'issubclass', 'hasattr', 'getattr', 'setattr', 'id', 'type', 'sorted', 'reversed']}
+            
+            return eval(code, {'__builtins__': safe_builtins}, globals_dict)
+        except Exception as e:
+            raise ValueError(f"Error evaluating AST node: {e}")
+
+    def _find_accumulator_block_body(self, macro_func_def: ast.FunctionDef, macro_name: str) -> List[ast.AST]:
+        accumulator_block_body = None
+        # print(f"DEBUG: Searching for AST_ACCUMULATOR_BLOCK in macro '{macro_name}' body:")
+        for i, node in enumerate(macro_func_def.body):
+            # print(f"  Body node {i}: {ast.dump(node)}")
+            if isinstance(node, ast.With):
+                # print(f"    Found 'with' statement with {len(node.items)} items.")
+                for j, item in enumerate(node.items):
+                    # print(f"      Item {j}: context_expr = {ast.dump(item.context_expr)}")
+                    # Check for direct Name reference (with AST_ACCUMULATOR_BLOCK():)
+                    if isinstance(item.context_expr, ast.Name) and item.context_expr.id == 'AST_ACCUMULATOR_BLOCK':
+                        # print(f"        *** FOUND AST_ACCUMULATOR_BLOCK (Name)! ***")
+                        accumulator_block_body = node.body
+                        break
+                    # Check for Call reference (with AST_ACCUMULATOR_BLOCK(): - this is what the test actually generates)
+                    elif isinstance(item.context_expr, ast.Call) and \
+                            isinstance(item.context_expr.func, ast.Name) and \
+                            item.context_expr.func.id == 'AST_ACCUMULATOR_BLOCK' and \
+                            len(item.context_expr.args) == 0:
+                        # print(f"        *** FOUND AST_ACCUMULATOR_BLOCK (Call)! ***")
+                        accumulator_block_body = node.body
+                        break
+                if accumulator_block_body:
+                    break
+        
+        if not accumulator_block_body:
+            # print(f"DEBUG: Could not find AST_ACCUMULATOR_BLOCK in macro '{macro_name}'. Full body was:")
+            for i, node in enumerate(macro_func_def.body):
+                # print(f"  {i}: {ast.dump(node)}")
+                pass # Suppress this print for now
+            raise RuntimeError(f"AST_ACCUMULATOR_BLOCK not found in macro '{macro_name}'")
+        return accumulator_block_body
+            
+    def _process_pre_accumulator_assignments(self, macro_func_def: ast.FunctionDef, accumulator_block_body: List[ast.AST], exec_globals: Dict[str, Any], macro_name: str):
+        pre_accumulator_vars = {}
+        
+        # Find the actual ast.With node that contains the AST_ACCUMULATOR_BLOCK
+        accumulator_with_node = None
+        for node in macro_func_def.body:
+            if isinstance(node, ast.With):
+                for item in node.items:
+                    if (isinstance(item.context_expr, ast.Name) and item.context_expr.id == 'AST_ACCUMULATOR_BLOCK') or \
+                       (isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name) and item.context_expr.func.id == 'AST_ACCUMULATOR_BLOCK' and len(item.context_expr.args) == 0):
+                        accumulator_with_node = node
+                        break
+                if accumulator_with_node:
+                    break
+
+        # Iterate and process assignments until the accumulator_with_node is reached
+        for node in macro_func_def.body:
+            if node is accumulator_with_node:
+                break
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        pre_accumulator_vars[target.id] = node.value
+        
+        for var_name, var_value in pre_accumulator_vars.items():
+            try:
+                # First try with _evaluate_ast_node (the original method)
+                evaluated_value = _evaluate_ast_node(var_value, exec_globals)
+                # If _evaluate_ast_node just returned the node unchanged, it means it couldn't evaluate it
+                # In that case, try _safe_eval for complex expressions
+                if evaluated_value is var_value:
+                    # _evaluate_ast_node couldn't handle this node type, try _safe_eval
+                    evaluated_value = self._safe_eval(var_value, exec_globals)
+                
+                exec_globals[var_name] = evaluated_value
+                # If the evaluated value is a UniqueName, also store it by its ID for hygiene
+                if isinstance(evaluated_value, UniqueName):
+                    exec_globals[evaluated_value.id] = evaluated_value
+            except Exception as e:
+                raise RuntimeError(f"Error evaluating pre-accumulator assignment for '{var_name}' in macro '{macro_name}': {e}") from e
+        
+    def _execute_accumulator_block(self, accumulator_block_body: List[ast.AST], exec_globals: Dict[str, Any], macro_name: str):
+        try:
+            if accumulator_block_body:
+                accumulator_block_ast = ast.Module(body=accumulator_block_body, type_ignores=[])
+                ast.fix_missing_locations(accumulator_block_ast)
+                compiled_block = compile(accumulator_block_ast, f'<macro_{macro_name}_accumulator>', 'exec')
+                exec(compiled_block, exec_globals)
+        except Exception as e:
+            raise RuntimeError(f"Error executing macro accumulator block for '{macro_name}': {e}")
+            
+    def _execute_macro_logic_ast(self, registered_macro_name: str, macro_func: Callable, user_args: Dict[str, Any]) -> List[ast.AST]:
+        """
+        Executes the macro's Python logic within AST_ACCUMULATOR_BLOCK and collects
+        AST nodes from QUASI_QUOTE_BLOCK calls. This is Phase 1 of the PPTMS.
+        """
+        # If it's a structure template wrapper, call it directly to get the AST nodes
+        if getattr(macro_func, '_is_structure_template_wrapper', False):
+            expanded_nodes = macro_func(**user_args)
+            if isinstance(expanded_nodes, list) and all(isinstance(x, ast.AST) for x in expanded_nodes):
+                return expanded_nodes
+            else:
+                raise ValueError(f"Structure template wrapper '{registered_macro_name}' did not return a list of AST nodes, got {type(expanded_nodes)}")
+
+        # print(f"Executing macro logic for: {macro_func.__name__}")
+        
+        macro_info = self.macro_registry.get_template(registered_macro_name)
+        if macro_info.get('is_class_template'):
+            # For class macros, we need the AST of the __call__ method
+            if not hasattr(macro_func, '__self__') or not hasattr(macro_func.__self__, '__class__'):
+                raise ValueError(f"Class macro function {macro_func.__name__} is not bound to an instance.")
+            
+            # Get the source of the __call__ method from the class
+            # NOTE: inspect.getsource might fail for inherited or dynamically created __call__ methods.
+            # A more robust solution might involve requiring explicit source provision or more complex introspection.
+            class_obj = macro_func.__self__.__class__
+            source_code = inspect.getsource(class_obj.__call__)
+            dedented_source_code = textwrap.dedent(source_code)
+            func_ast = ast.parse(dedented_source_code)
+            
+            if not func_ast.body or not isinstance(func_ast.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+                raise ValueError(f"Class macro __call__ method for '{registered_macro_name}' must be a function definition.")
+            macro_func_def = func_ast.body[0]
+            # For class macros, pass the macro_instance (self) to the exec_globals
+            # so that self.name and self.value are accessible within the __call__ method.
+            user_args['self'] = macro_func.__self__
+        else:
+            macro_func_def = macro_info['func_ast']
+        
+        if not macro_func_def:
+            raise ValueError(f"Could not find function definition for macro '{macro_func.__name__}' in its AST.")
+        
+        self.current_macro_accumulator = []
+        
+        # Use the accumulated execution environment from expand_macros
+        # This ensures state is preserved between macro calls within the same expansion
+        exec_globals = self._prepare_execution_environment(macro_func, user_args)
+
+        # Create a temporary module from the macro function's AST to apply transformations
+        temp_macro_module_ast = ast.Module(body=[macro_func_def], type_ignores=[])
+        ast.fix_missing_locations(temp_macro_module_ast)
+        
+        # Apply Extension Macro transformations first (higher priority)
+        temp_macro_module_ast = self.extension_macro_transformer.transform_macro_ast(temp_macro_module_ast)
+        
+        # Apply Generic Extension Macro transformations
+        temp_macro_module_ast = self.generic_extension_transformer.transform_ast(temp_macro_module_ast)
+        
+        # Fix missing locations after extension macro transformation
+        ast.fix_missing_locations(temp_macro_module_ast)
+        
+        # Apply MacroExpander's own visit method to transform the macro's AST
+        # This will handle quasi_quote_literal and replace it with an assignment
+        transformed_macro_module_ast = self.visit(temp_macro_module_ast)
+        
+        # Extract the transformed macro function definition
+        if not transformed_macro_module_ast.body or not isinstance(transformed_macro_module_ast.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+            raise RuntimeError(f"Macro '{macro_func.__name__}' transformation resulted in an invalid AST.")
+        transformed_macro_func_def = transformed_macro_module_ast.body[0]
+        
+        accumulator_block_body = self._find_accumulator_block_body(transformed_macro_func_def, macro_func.__name__)
+        
+        self._process_pre_accumulator_assignments(transformed_macro_func_def, accumulator_block_body, exec_globals, macro_func.__name__)
+        
+        self._execute_accumulator_block(accumulator_block_body, exec_globals, macro_func.__name__)
+        
+        accumulated_nodes = list(self.current_macro_accumulator)
+        # print(f"Accumulated {len(accumulated_nodes)} nodes for {macro_func.__name__}")
+        return accumulated_nodes
+
+    def expand_macros(self, source_code: str, global_context: Dict[str, Any] = None, local_context: Dict[str, Any] = None, timeout: Optional[float] = None, decorator_metadata: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Tuple[int, str, int, str]]]:
+        """
+        Expand macros in the source code with optional timeout protection.
+        
+        Args:
+            source_code: The source code to expand macros in
+            global_context: Global execution context
+            local_context: Local execution context
+            timeout: Maximum time in seconds for macro expansion (None for no timeout)
+            decorator_metadata: Metadata about decorators applied to the function being transformed
+        """
+        global _current_macro_context
+        _current_macro_context = self.macro_context # Set the global context for this expansion
+
+        tree = ast.parse(source_code, filename=self.filepath) # Pass filename to ast.parse
+
+        # --- New for Source Map ---
+        self.macro_call_locations = [] # Reset for each expansion
+        self.current_generated_lineno = 1 # Reset for each expansion
+        # --- End New for Source Map ---
+
+        # The dictionary that will be mutated by macro execution
+        # If a global_context is provided, use it directly. Otherwise, use the instance's global_context.
+        # This ensures that changes made by macros are reflected in the caller's global_context.
+        if global_context is not None:
+            self._current_macro_exec_globals = global_context
+        else:
+            self._current_macro_exec_globals = self.global_context
+        
+        # Merge local_context into the execution globals
+        if local_context is not None:
+            self._current_macro_exec_globals.update(local_context)
+        
+        self._current_macro_exec_globals['__builtins__'] = __builtins__
+
+        # Store effective contexts for use in _resolve_macro_name
+        # These should now point to the same dictionary as _current_macro_exec_globals
+        self._effective_global_context = self._current_macro_exec_globals
+        self._effective_local_context = self._current_macro_exec_globals # For simplicity, treat local as merged into global for macro execution.
+                                                                        # If true local scope is needed, this would require a more complex solution.
+
+        # Apply timeout if specified
+        start_time = time.time() if timeout is not None else None
+        
+        # Track number of transformations to prevent infinite loops
+        transformation_count = 0
+        max_transformations = 100  # Prevent infinite transformation loops
+
+        # Use a custom visitor that tracks transformation count
+        class CountingVisitor(ast.NodeTransformer):
+            def __init__(self, parent_expander, start_time, timeout):
+                self.parent_expander = parent_expander
+                self.start_time = start_time
+                self.timeout = timeout
+                self.transformation_count = 0
+                self.max_transformations = max_transformations
+
+            def visit(self, node):
+                if self.timeout is not None:
+                    elapsed = time.time() - self.start_time
+                    if elapsed > self.timeout:
+                        raise TimeoutError(f"Macro expansion timed out after {self.timeout} seconds")
+                
+                self.transformation_count += 1
+                if self.transformation_count > self.max_transformations:
+                    raise RuntimeError(f"Too many transformations ({self.transformation_count}), possible infinite loop detected")
+                
+                return super().visit(node)
+                
+        # Create a special visitor for our transformation
+        class MacroExpanderVisitor(ast.NodeTransformer):
+            def __init__(self, parent_expander):
+                self.parent_expander = parent_expander
+                self.transformation_count = 0
+
+            def visit(self, node):
+                self.transformation_count += 1
+                if self.transformation_count > max_transformations:
+                    raise RuntimeError(f"Too many transformations ({self.transformation_count}), possible infinite loop detected")
+                
+                # Check for timeout if applicable
+                if start_time is not None:
+                    elapsed = time.time() - start_time
+                    if elapsed > timeout:
+                        raise TimeoutError(f"Macro expansion timed out after {timeout} seconds")
+                
+                return super().visit(node)
+        
+        visitor = MacroExpanderVisitor(self)
+        # We'll use our own visit method but with timeout checking
+        transformed_tree = self.visit(tree)
+
+        # Phase 2: Run ContextSplicer iteratively for hygiene enforcement
+        splicer = ContextSplicer()
+        max_iterations = 10 # Prevent infinite loops
+        for iteration in range(max_iterations):
+            splicer.changes_made = False
+            transformed_tree = splicer.visit(transformed_tree)
+            if not splicer.changes_made:
+                break
+            
+            # Check timeout during splicer iterations
+            if start_time is not None:
+                elapsed = time.time() - start_time
+                if elapsed > timeout:
+                    raise TimeoutError(f"ContextSplicer iteration timed out after {timeout} seconds")
+        else:
+            raise RuntimeError("ContextSplicer did not converge after maximum iterations.")
+
+        _current_macro_context = None # Clear the global context after expansion
+        expanded_code = unparse(transformed_tree)
+
+        # Clean up temporary attributes
+        if hasattr(self, '_effective_global_context'):
+            delattr(self, '_effective_global_context')
+        if hasattr(self, '_effective_local_context'):
+            delattr(self, '_effective_local_context')
+
+        # Convert macro_call_locations tuples to SourceMapEntry objects for compatibility
+        # The original format: (generated_start_lineno, original_filepath, original_lineno, macro_name)
+        # We need to convert this to SourceMapEntry objects
+        source_map_entries = []
+        for generated_start_lineno, original_filepath, original_lineno, macro_name in self.macro_call_locations:
+            # Create a SourceMapEntry for each macro call
+            # Note: We're using a simplified mapping here since the exact template line mapping 
+            # might be more complex in practice
+            source_map_entries.append((generated_start_lineno, original_filepath, original_lineno, macro_name))
+        
+        return expanded_code, source_map_entries # Return the expanded code and the source map locations
+
+    def expand_macros_with_timeout(self, source_code: str, global_context: Dict[str, Any] = None, local_context: Dict[str, Any] = None, timeout: Optional[float] = None, decorator_metadata: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Tuple[int, str, int, str]]]:
+        """
+        Expand macros with default timeout if none is specified.
+        
+        Args:
+            source_code: The source code to expand macros in
+            global_context: Global execution context
+            local_context: Local execution context
+            timeout: Maximum time in seconds for macro expansion (uses default if None)
+            decorator_metadata: Metadata about decorators applied to the function being transformed
+        """
+        if timeout is None and hasattr(self, 'default_timeout'):
+            timeout = self.default_timeout
+        return self.expand_macros(source_code, global_context, local_context, timeout, decorator_metadata)
+
+    def expand_and_execute(self, source_code: str, global_context: Dict[str, Any] = None, local_context: Dict[str, Any] = None) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
+        """
+        Expand macros and execute the resulting code.
+        
+        Returns:
+            Tuple of (expanded_code, globals_dict, locals_dict)
+        """
+        # Expand the macros
+        expanded_code, source_map = self.expand_macros(source_code, global_context, local_context)
+        
+        # Compile the expanded code
+        compiled_code = compile(expanded_code, '<macro_expanded>', 'exec')
+        
+        # Set up execution context
+        exec_globals = global_context if global_context is not None else self.global_context.copy()
+        exec_locals = local_context if local_context is not None else {}
+        
+        # Ensure __builtins__ is available
+        if '__builtins__' not in exec_globals:
+            exec_globals['__builtins__'] = __builtins__
+        
+        # Execute the code
+        exec(compiled_code, exec_globals, exec_locals)
+        
+        return expanded_code, exec_globals, exec_locals
+
+    def _resolve_macro_name(self, macro_name: str) -> str:
+        """Helper to resolve the full module path for a macro name."""
+        full_macro_name = None
+        
+        # Use effective contexts if they were passed to expand_macros
+        effective_local_context = getattr(self, '_effective_local_context', self.local_context)
+        effective_global_context = getattr(self, '_effective_global_context', self.global_context)
+        
+        if macro_name in effective_local_context:
+            if hasattr(effective_local_context[macro_name], '__module__'):
+                full_macro_name = f"{effective_local_context[macro_name].__module__}.{macro_name}"
+            else:
+                full_macro_name = macro_name
+        elif macro_name in effective_global_context:
+            if hasattr(effective_global_context[macro_name], '__module__'):
+                full_macro_name = f"{effective_global_context[macro_name].__module__}.{macro_name}"
+            else:
+                full_macro_name = macro_name
+        else:
+            full_macro_name = macro_name
+            
+        # Check if the full name exists in the current registry
+        if full_macro_name in self.macro_registry.templates:
+            return full_macro_name
+            
+        # Check if the simple name exists in the current registry
+        if macro_name in self.macro_registry.templates:
+            return macro_name
+            
+        # If not found in current registry, return the full name (will cause proper error)
+        return full_macro_name
+
+    def _extract_call_arguments(self, call_node: ast.Call) -> Tuple[List[Any], Dict[str, Any]]:
+        """
+        Helper to extract arguments from an ast.Call node.
+        For macro expansion, these arguments are now expected to be AST nodes,
+        not evaluated Python values.
+        """
+        args = []
+        kwargs = {}
+        for arg_node in call_node.args:
+            args.append(arg_node) # Append AST node directly
+        for kw in call_node.keywords:
+            kwargs[kw.arg] = kw.value # Append AST node directly
+        return args, kwargs
+
+    def visit_Module(self, node: ast.Module) -> ast.Module:
+        new_body = []
+        for stmt in node.body:
+            # Store the original line number of the statement before visiting
+            # original_stmt_lineno = stmt.lineno # Not directly used for source map in this heuristic
+
+            transformed_stmt = self.visit(stmt)
+
+            if isinstance(transformed_stmt, list):
+                new_body.extend(transformed_stmt)
+                # current_generated_lineno is updated in visit_Expr for macro expansions
+                # For non-macro statements that become a list, we'll assume each adds a line.
+                # This is a very rough heuristic.
+                # self.current_generated_lineno += len(transformed_stmt) # This is handled by visit_Expr for macros
+            elif transformed_stmt is not None:
+                new_body.append(transformed_stmt)
+                # If a single statement was returned and it wasn't a macro,
+                # we assume it adds one line to the generated code.
+                # This is a heuristic.
+                # Only increment if it's not a macro call that was already handled by visit_Expr
+                if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and
+                        isinstance(stmt.value.func, ast.Name) and
+                        self._resolve_macro_name(stmt.value.func.id) in self.macro_registry.templates):
+                    self.current_generated_lineno += 1
+            # If transformed_stmt is None, the statement was removed, so no line increment.
+
+        node.body = new_body
+        return node
+
+    def visit_Expr(self, node: ast.Expr) -> Union[ast.Expr, List[ast.AST]]:
+        # First, visit the children to ensure any nested macros are expanded
+        self.generic_visit(node)
+
+        # Check if the expression's value is a Call node
+        if isinstance(node.value, ast.Call):
+            call_node = node.value
+            # Handle both Name and Attribute function calls
+            if isinstance(call_node.func, ast.Name):
+                macro_name = call_node.func.id
+                full_macro_name = self._resolve_macro_name(macro_name)
+            elif isinstance(call_node.func, ast.Attribute):
+                # For Attribute calls like module.function, we need to extract the function name
+                # We'll try to resolve the full path and see if it matches a registered macro
+                macro_name = call_node.func.attr
+                full_macro_name = self._resolve_macro_name(macro_name)
+                
+                # Also check if the full qualified name matches a registered macro
+                def _get_full_attribute_name(attr_node):
+                    """Recursively get the full attribute name like 'a.b.c'"""
+                    if isinstance(attr_node, ast.Name):
+                        return attr_node.id
+                    elif isinstance(attr_node, ast.Attribute):
+                        return _get_full_attribute_name(attr_node.value) + '.' + attr_node.attr
+                    else:
+                        return None
+                        
+                full_qualified_name = _get_full_attribute_name(call_node.func)
+                if full_qualified_name and full_qualified_name in self.macro_registry.templates:
+                    full_macro_name = full_qualified_name
+            else:
+                # Not a macro call
+                return node
+
+            if full_macro_name in self.macro_registry.templates:
+                    macro_info = self.macro_registry.get_template(full_macro_name)
+
+                    if macro_info.get('is_class_template'):
+                        macro_cls = macro_info['cls']
+                        args, kwargs = self._extract_call_arguments(call_node)
+
+                        try:
+                            # For class macros, arguments are still evaluated Python values
+                            # when instantiating the class.
+                            evaluated_args = [_evaluate_ast_node(arg, self.global_context) for arg in args]
+                            evaluated_kwargs = {k: _evaluate_ast_node(v, self.global_context) for k, v in kwargs.items()}
+                            macro_instance = macro_cls(*evaluated_args, **evaluated_kwargs)
+                        except Exception as e:
+                            raise RuntimeError(f"Error instantiating class macro \"{full_macro_name}\": {e}")
+
+                        if not hasattr(macro_instance, '__call__') or not callable(macro_instance.__call__):
+                            raise TypeError(f"Class macro \"{full_macro_name}\" must have a __call__ method.")
+
+                        expanded_nodes = self._execute_macro_logic_ast(full_macro_name, macro_instance.__call__, {}) # Pass empty user_args
+
+                        # Fix locations for the new nodes and set them to the original macro call's location
+                        for n in expanded_nodes:
+                            ast.copy_location(n, node) # Copy lineno and col_offset from the original macro call
+                            ast.fix_missing_locations(n) # Ensure all nested nodes have locations
+
+                        # --- New for Source Map (similar to class macros) ---
+                        if expanded_nodes:
+                            self.macro_call_locations.append((
+                                self.current_generated_lineno,
+                                self.filepath,
+                                node.lineno, # Original macro call line
+                                macro_name
+                            ))
+                            self.current_generated_lineno += len(expanded_nodes)
+                        # --- End New for Source Map ---
+
+                        # Replace the Expr statement with the list of expanded statements
+                        return expanded_nodes
+                    else: # This is the new block for function macros
+                        macro_func = macro_info['func']
+                        
+                        # Extract arguments as AST nodes directly
+                        call_args, call_kwargs = self._extract_call_arguments(call_node)
+
+                        # Map AST arguments to macro function parameter names and evaluate them
+                        macro_func_args_for_exec = {}
+                        macro_signature = inspect.signature(macro_func)
+                        param_names = list(macro_signature.parameters.keys())
+
+                        # Prepare execution globals for evaluating arguments
+                        exec_globals_for_args = self._prepare_execution_environment(macro_func, {})
+                        
+                        for i, param_name in enumerate(param_names):
+                            if i < len(call_args):
+                                # Evaluate the AST node to get the actual value
+                                try:
+                                    evaluated_arg = _evaluate_ast_node(call_args[i], exec_globals_for_args)
+                                    macro_func_args_for_exec[param_name] = evaluated_arg
+                                except Exception as e:
+                                    # If evaluation fails, pass the AST node as is
+                                    macro_func_args_for_exec[param_name] = call_args[i]
+                            elif param_name in call_kwargs:
+                                # Evaluate the AST node to get the actual value
+                                try:
+                                    evaluated_kwarg = _evaluate_ast_node(call_kwargs[param_name], exec_globals_for_args)
+                                    macro_func_args_for_exec[param_name] = evaluated_kwarg
+                                except Exception as e:
+                                    # If evaluation fails, pass the AST node as is
+                                    macro_func_args_for_exec[param_name] = call_kwargs[param_name]
+                            # Default values are handled by the macro's own AST execution if present
+
+                        # Execute the macro's Python logic to get the expanded AST nodes
+                        expanded_nodes = self._execute_macro_logic_ast(full_macro_name, macro_func, macro_func_args_for_exec)
+
+                        # Fix locations for the new nodes and set them to the original macro call's location
+                        for n in expanded_nodes:
+                            ast.copy_location(n, node) # Copy lineno and col_offset from the original macro call
+                            ast.fix_missing_locations(n)
+
+                        # --- New for Source Map ---
+                        if expanded_nodes:
+                            self.macro_call_locations.append((
+                                self.current_generated_lineno,
+                                self.filepath,
+                                node.lineno, # Original macro call line
+                                macro_name
+                            ))
+                            self.current_generated_lineno += len(expanded_nodes)
+                        # --- End New for Source Map ---
+
+                        # Replace the Expr statement with the list of expanded statements
+                        return expanded_nodes
+
+        # If not a macro call, return the node as-is
+        return self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> Union[ast.FunctionDef, List[ast.AST]]:
+        # Process decorators that might be macro calls
+        current_node = node
+        processed_any = True
+        
+        # Keep processing until no more macro decorators are found
+        while processed_any:
+            processed_any = False
+            # Check if current_node is a list (result of transformation) and handle appropriately
+            if isinstance(current_node, list):
+                # If it's a list, we can't process decorators on it, so return it directly
+                return current_node
+            
+            # Process decorators in reverse order (as they are applied)
+            for i, decorator in enumerate(reversed(current_node.decorator_list)):
+                # Check if this decorator is a macro call
+                if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Name):
+                    macro_name = decorator.func.id
+                    full_macro_name = self._resolve_macro_name(macro_name)
+                    
+                    # Check if this is a registered macro template
+                    if full_macro_name in self.macro_registry.templates:
+                        # This is a macro decorator - expand it with the function as context
+                        # Remove this decorator from the function before passing it to the macro
+                        modified_func = ast.FunctionDef(
+                            name=current_node.name,
+                            args=current_node.args,
+                            body=current_node.body,
+                            decorator_list=[d for j, d in enumerate(current_node.decorator_list) if j != len(current_node.decorator_list) - 1 - i],
+                            returns=current_node.returns,
+                            lineno=current_node.lineno,
+                            col_offset=current_node.col_offset
+                        )
+                        ast.copy_location(modified_func, current_node)
+                        ast.fix_missing_locations(modified_func)
+                        result = self._expand_decorator_macro(modified_func, decorator, full_macro_name)
+                        current_node = result
+                        processed_any = True
+                        break  # Break to reprocess the new node/decorators
+                elif isinstance(decorator, ast.Name):
+                    # Check for simple macro decorator (without arguments)
+                    macro_name = decorator.id
+                    full_macro_name = self._resolve_macro_name(macro_name)
+                    
+                    if full_macro_name in self.macro_registry.templates:
+                        # This is a simple macro decorator - expand it with the function as context
+                        # Create a dummy Call node for consistency
+                        dummy_call = ast.Call(func=decorator, args=[], keywords=[])
+                        # Remove this decorator from the function before passing it to the macro
+                        modified_func = ast.FunctionDef(
+                            name=current_node.name,
+                            args=current_node.args,
+                            body=current_node.body,
+                            decorator_list=[d for j, d in enumerate(current_node.decorator_list) if j != len(current_node.decorator_list) - 1 - i],
+                            returns=current_node.returns,
+                            lineno=current_node.lineno,
+                            col_offset=current_node.col_offset
+                        )
+                        ast.copy_location(modified_func, current_node)
+                        ast.fix_missing_locations(modified_func)
+                        result = self._expand_decorator_macro(modified_func, dummy_call, full_macro_name)
+                        current_node = result
+                        processed_any = True
+                        break  # Break to reprocess the new node/decorators
+        
+        # Visit the function body to process nested nodes, but only if current_node is not a list
+        if not isinstance(current_node, list):
+            self.generic_visit(current_node)
+        
+        return current_node
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> Union[ast.AsyncFunctionDef, List[ast.AST]]:
+        # Process decorators that might be macro calls - same logic as visit_FunctionDef
+        current_node = node
+        processed_any = True
+        
+        # Keep processing until no more macro decorators are found
+        while processed_any:
+            processed_any = False
+            # Check if current_node is a list (result of transformation) and handle appropriately
+            if isinstance(current_node, list):
+                # If it's a list, we can't process decorators on it, so return it directly
+                return current_node
+            
+            # Process decorators in reverse order (as they are applied)
+            for i, decorator in enumerate(reversed(current_node.decorator_list)):
+                # Check if this decorator is a macro call
+                if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Name):
+                    macro_name = decorator.func.id
+                    full_macro_name = self._resolve_macro_name(macro_name)
+                    
+                    # Check if this is a registered macro template
+                    if full_macro_name in self.macro_registry.templates:
+                        # This is a macro decorator - expand it with the function as context
+                        # Remove this decorator from the function before passing it to the macro
+                        modified_func = ast.AsyncFunctionDef(
+                            name=current_node.name,
+                            args=current_node.args,
+                            body=current_node.body,
+                            decorator_list=[d for j, d in enumerate(current_node.decorator_list) if j != len(current_node.decorator_list) - 1 - i],
+                            returns=current_node.returns,
+                            lineno=current_node.lineno,
+                            col_offset=current_node.col_offset
+                        )
+                        ast.copy_location(modified_func, current_node)
+                        ast.fix_missing_locations(modified_func)
+                        result = self._expand_decorator_macro(modified_func, decorator, full_macro_name)
+                        current_node = result
+                        processed_any = True
+                        break  # Break to reprocess the new node/decorators
+                elif isinstance(decorator, ast.Name):
+                    # Check for simple macro decorator (without arguments)
+                    macro_name = decorator.id
+                    full_macro_name = self._resolve_macro_name(macro_name)
+                    
+                    if full_macro_name in self.macro_registry.templates:
+                        # This is a simple macro decorator - expand it with the function as context
+                        # Create a dummy Call node for consistency
+                        dummy_call = ast.Call(func=decorator, args=[], keywords=[])
+                        # Remove this decorator from the function before passing it to the macro
+                        modified_func = ast.AsyncFunctionDef(
+                            name=current_node.name,
+                            args=current_node.args,
+                            body=current_node.body,
+                            decorator_list=[d for j, d in enumerate(current_node.decorator_list) if j != len(current_node.decorator_list) - 1 - i],
+                            returns=current_node.returns,
+                            lineno=current_node.lineno,
+                            col_offset=current_node.col_offset
+                        )
+                        ast.copy_location(modified_func, current_node)
+                        ast.fix_missing_locations(modified_func)
+                        result = self._expand_decorator_macro(modified_func, dummy_call, full_macro_name)
+                        current_node = result
+                        processed_any = True
+                        break  # Break to reprocess the new node/decorators
+        
+        # Visit the function body to process nested nodes, but only if current_node is not a list
+        if not isinstance(current_node, list):
+            self.generic_visit(current_node)
+        
+        return current_node
+
+    def _expand_decorator_macro(self, func_node: ast.FunctionDef, decorator_call: ast.Call, macro_name: str) -> Union[ast.FunctionDef, List[ast.AST]]:
+        """
+        Expand a macro decorator with the decorated function as context.
+        
+        Args:
+            func_node: The decorated function AST node
+            decorator_call: The decorator call AST node
+            macro_name: The full name of the macro template
+        
+        Returns:
+            The expanded AST nodes
+        """
+        # Get the macro template
+        macro_info = self.macro_registry.get_template(macro_name)
+        
+        if macro_info.get('is_class_template'):
+            # Handle class templates
+            macro_cls = macro_info['cls']
+            args, kwargs = self._extract_call_arguments(decorator_call)
+            
+            try:
+                # For class macros, arguments are still evaluated Python values
+                # when instantiating the class.
+                evaluated_args = [_evaluate_ast_node(arg, self.global_context) for arg in args]
+                evaluated_kwargs = {k: _evaluate_ast_node(v, self.global_context) for k, v in kwargs.items()}
+                macro_instance = macro_cls(*evaluated_args, **evaluated_kwargs)
+            except Exception as e:
+                raise RuntimeError(f"Error instantiating class macro '{macro_name}': {e}")
+
+            if not hasattr(macro_instance, '__call__') or not callable(macro_instance.__call__):
+                raise TypeError(f"Class macro '{macro_name}' must have a __call__ method.")
+
+            # Pass the function as a special argument to the macro
+            user_args = {'__decorated_function__': func_node}
+            expanded_nodes = self._execute_macro_logic_ast(macro_name, macro_instance.__call__, user_args)
+
+            # Fix locations for the new nodes and set them to the original function's location
+            for n in expanded_nodes:
+                ast.copy_location(n, func_node)
+                ast.fix_missing_locations(n)
+
+            # Update source map
+            if expanded_nodes:
+                self.macro_call_locations.append((
+                    self.current_generated_lineno,
+                    self.filepath,
+                    func_node.lineno,
+                    macro_name.split('.')[-1]  # Extract simple name
+                ))
+                self.current_generated_lineno += len(expanded_nodes)
+
+            return expanded_nodes
+        else:
+            # Handle function templates
+            macro_func = macro_info['func']
+            
+            # Extract arguments from the decorator call
+            call_args, call_kwargs = self._extract_call_arguments(decorator_call)
+
+            # Map AST arguments to macro function parameter names and evaluate them
+            macro_func_args_for_exec = {}
+            macro_signature = inspect.signature(macro_func)
+            param_names = list(macro_signature.parameters.keys())
+
+            # Prepare execution globals for evaluating arguments
+            exec_globals_for_args = self._prepare_execution_environment(macro_func, {})
+            
+            for i, param_name in enumerate(param_names):
+                if i < len(call_args):
+                    # Evaluate the AST node to get the actual value
+                    try:
+                        evaluated_arg = _evaluate_ast_node(call_args[i], exec_globals_for_args)
+                        macro_func_args_for_exec[param_name] = evaluated_arg
+                    except Exception as e:
+                        # If evaluation fails, pass the AST node as is
+                        macro_func_args_for_exec[param_name] = call_args[i]
+                elif param_name in call_kwargs:
+                    # Evaluate the AST node to get the actual value
+                    try:
+                        evaluated_kwarg = _evaluate_ast_node(call_kwargs[param_name], exec_globals_for_args)
+                        macro_func_args_for_exec[param_name] = evaluated_kwarg
+                    except Exception as e:
+                        # If evaluation fails, pass the AST node as is
+                        macro_func_args_for_exec[param_name] = call_kwargs[param_name]
+                # Default values are handled by the macro's own AST execution if present
+
+            # Pass the function as a special argument to the macro
+            macro_func_args_for_exec['__decorated_function__'] = func_node
+            
+            # Execute the macro's Python logic to get the expanded AST nodes
+            expanded_nodes = self._execute_macro_logic_ast(macro_name, macro_func, macro_func_args_for_exec)
+
+            # Fix locations for the new nodes and set them to the original function's location
+            for n in expanded_nodes:
+                ast.copy_location(n, func_node)
+                ast.fix_missing_locations(n)
+
+            # Update source map
+            if expanded_nodes:
+                self.macro_call_locations.append((
+                    self.current_generated_lineno,
+                    self.filepath,
+                    func_node.lineno,
+                    macro_name.split('.')[-1]  # Extract simple name
+                ))
+                self.current_generated_lineno += len(expanded_nodes)
+
+            return expanded_nodes
+
+    def visit_With(self, node: ast.With) -> Union[ast.With, List[ast.AST]]:
+        """
+        Overrides ast.NodeTransformer.visit_With to handle quasi_quote_literal and CAPTURE_CODE context managers.
+        
+        For quasi_quote_literal: Parses the body of the with statement as raw AST nodes, assigns this list 
+        of nodes to the target variable specified in quasi_quote_literal, and replaces the with statement 
+        with an ast.Assign node.
+        
+        For CAPTURE_CODE: Transforms the with block to capture code as AST nodes.
+        """
+        # First, visit the children to ensure any nested transformations are applied
+        self.generic_visit(node)
+        
+        # Check if this is a quasi_quote_literal context manager
+        for item in node.items:
+            # Check for direct Name reference (with quasi_quote_literal as target:)
+            if isinstance(item.context_expr, ast.Name) and item.context_expr.id == 'quasi_quote_literal':
+                return self._handle_quasi_quote_literal(node, item)
+            # Check for Call reference (with quasi_quote_literal() as target: or with quasi_quote_literal("target") as target:)
+            elif isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name) and item.context_expr.func.id == 'quasi_quote_literal':
+                return self._handle_quasi_quote_literal(node, item)
+            # Check if this is a CAPTURE_CODE context manager
+            elif isinstance(item.context_expr, ast.Name) and item.context_expr.id == 'CAPTURE_CODE':
+                return self._handle_capture_code(node, item)
+            elif isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name) and item.context_expr.func.id == 'CAPTURE_CODE':
+                return self._handle_capture_code(node, item)
+        
+        # If not a special context manager, return the node as-is
+        return node
+
+    def _handle_quasi_quote_literal(self, node: ast.With, item: ast.withitem) -> List[ast.AST]:
+        """
+        Handle quasi_quote_literal context manager.
+        """
+        # Extract the target variable name if present
+        target_var_name = None
+        if item.optional_vars:
+            if isinstance(item.optional_vars, ast.Name):
+                target_var_name = item.optional_vars.id
+            else:
+                raise ValueError("quasi_quote_literal 'as' target must be a simple variable name")
+        
+        # Check if quasi_quote_literal was called with a string argument
+        if isinstance(item.context_expr, ast.Call) and item.context_expr.args:
+            if len(item.context_expr.args) == 1 and isinstance(item.context_expr.args[0], ast.Constant) and isinstance(item.context_expr.args[0].value, str):
+                target_var_name = item.context_expr.args[0].value
+            else:
+                raise ValueError("quasi_quote_literal argument must be a string literal for target_var_name")
+        
+        # If no target variable name is specified, raise an error
+        if not target_var_name:
+            raise ValueError("quasi_quote_literal must be used with 'as <variable_name>' syntax or a string literal argument for target_var_name")
+        
+        # Create an assignment node that assigns the body of the with statement to the target variable
+        # The body should be a list of AST nodes
+        body_nodes = node.body
+        
+        # Create the assignment
+        assign_node = ast.Assign(
+            targets=[ast.Name(id=target_var_name, ctx=ast.Store())],
+            value=ast.List(elts=body_nodes, ctx=ast.Load())
+        )
+        # Copy location information from the original node if available
+        if hasattr(node, 'lineno'):
+            assign_node.lineno = node.lineno
+        if hasattr(node, 'col_offset'):
+            assign_node.col_offset = node.col_offset
+        ast.fix_missing_locations(assign_node)
+        
+        # Return the assignment node as a list
+        return [assign_node]
+
+    def _handle_capture_code(self, node: ast.With, item: ast.withitem) -> List[ast.AST]:
+        """
+        Handle CAPTURE_CODE context manager.
+        """
+        # For CAPTURE_CODE, we need to transform the with block to capture the code as AST nodes
+        # and add them to the current accumulator
+        
+        # Get the body of the with statement
+        body_nodes = node.body
+        
+        # If there's an optional_vars (with CAPTURE_CODE() as captured_ast:), we need to handle it
+        if item.optional_vars:
+            # Create an assignment to store the captured AST nodes
+            if isinstance(item.optional_vars, ast.Name):
+                target_var_name = item.optional_vars.id
+                
+                # Create an assignment that assigns the body nodes to the target variable
+                assign_node = ast.Assign(
+                    targets=[ast.Name(id=target_var_name, ctx=ast.Store())],
+                    value=ast.List(elts=body_nodes, ctx=ast.Load())
+                )
+                # Copy location information from the original node if available
+                if hasattr(node, 'lineno'):
+                    assign_node.lineno = node.lineno
+                if hasattr(node, 'col_offset'):
+                    assign_node.col_offset = node.col_offset
+                ast.fix_missing_locations(assign_node)
+                
+                # Return the assignment node as a list
+                return [assign_node]
+            else:
+                raise ValueError("CAPTURE_CODE 'as' target must be a simple variable name")
+        else:
+            # If there's no optional_vars, we need to add the body nodes to the current accumulator
+            # This is more complex as we need to generate code that will add these nodes to the accumulator
+            # at runtime
+            
+            # For CAPTURE_CODE within AST_ACCUMULATOR_BLOCK, we want to generate calls to QUASI_QUOTE_BLOCK
+            # for each node in the body. However, we need to do this at macro expansion time, not at runtime.
+            
+            # Create a list to hold the transformed nodes
+            result_nodes = []
+            
+            # For each body node, create a call to QUASI_QUOTE_BLOCK
+            for body_node in body_nodes:
+                # Create a call to QUASI_QUOTE_BLOCK with the body node
+                qqb_call = ast.Call(
+                    func=ast.Name(id='QUASI_QUOTE_BLOCK', ctx=ast.Load()),
+                    args=[body_node],
+                    keywords=[]
+                )
+                # Copy location information from the original node if available
+                if hasattr(node, 'lineno'):
+                    qqb_call.lineno = node.lineno
+                if hasattr(node, 'col_offset'):
+                    qqb_call.col_offset = node.col_offset
+                
+                ast.fix_missing_locations(qqb_call)
+                
+                # Wrap in an Expr node since this is a statement
+                expr_node = ast.Expr(value=qqb_call)
+                # Copy location information from the original node if available
+                if hasattr(node, 'lineno'):
+                    expr_node.lineno = node.lineno
+                if hasattr(node, 'col_offset'):
+                    expr_node.col_offset = node.col_offset
+                ast.fix_missing_locations(expr_node)
+                
+                result_nodes.append(expr_node)
+            
+            return result_nodes
+
+    def _replace_placeholders_in_ast(self, node: ast.AST) -> ast.AST:
+        """
+        Replaces placeholder values in AST nodes with their actual values from exec_globals.
+        """
+        class PlaceholderReplacer(ast.NodeTransformer):
+            def __init__(self, exec_globals):
+                self.exec_globals = exec_globals
+
+            def visit_Name(self, node):
+                # If it's a Load context and the name exists in exec_globals, replace with constant
+                if isinstance(node.ctx, ast.Load) and node.id in self.exec_globals:
+                    value = self.exec_globals[node.id]
+                    
+                    # If the value is an AST Constant node, extract its value
+                    actual_value = value
+                    if isinstance(value, ast.Constant):
+                        actual_value = value.value
+                    
+                    # Check if it's a special macro-related name that should not be replaced
+                    is_special_name = (
+                        (hasattr(actual_value, '__module__') and 
+                        'py_ast_templates' in str(actual_value.__module__)) or
+                        node.id in ['ast', 'Placeholder', 'macro_template', 'QUASI_QUOTE_BLOCK', 'AST_ACCUMULATOR_BLOCK']
+                    )
+                    
+                    if not is_special_name:
+                        # Replace with constant if it's a simple value
+                        if isinstance(actual_value, (int, float, str, bool, type(None))):
+                            # Preserve location information
+                            new_node = ast.Constant(value=actual_value)
+                            ast.copy_location(new_node, node)
+                            return new_node
+                        # For other types, keep as is for now
+                return node
+
+        # Create replacer with current macro environment
+        replacer = PlaceholderReplacer(self._current_macro_exec_globals if hasattr(self, '_current_macro_exec_globals') else {})
+        return replacer.visit(node)

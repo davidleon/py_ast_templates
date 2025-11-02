@@ -1,0 +1,7 @@
+docs
+examples
+htmlcov
+old_ast_tests
+py_ast_templates
+tests
+testsuite_doc
