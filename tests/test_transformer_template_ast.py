@@ -1,12 +1,13 @@
 import ast
 import pytest
-from py_ast_templates.core import Placeholder
+from py_ast_templates.core import Placeholder, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template
 from py_ast_templates.transformer import TemplateASTTransformer, TemplateSyntaxError
 
 # Define test templates for our unit tests
 # These templates are designed to work with TemplateASTTransformer's limitations
 
+@source_preserving_decorator
 @macro_template
 def simple_template(x: Placeholder[int]) -> ast.FunctionDef:
     """Simple template that only uses placeholders."""
@@ -14,6 +15,7 @@ def simple_template(x: Placeholder[int]) -> ast.FunctionDef:
         return x
     return _generated_function
 
+@source_preserving_decorator
 @macro_template
 def template_with_builtin(value: Placeholder[str]) -> ast.FunctionDef:
     """Template that uses a built-in function."""
@@ -21,6 +23,7 @@ def template_with_builtin(value: Placeholder[str]) -> ast.FunctionDef:
         return len(value)  # len is a built-in
     return _generated_function
 
+@source_preserving_decorator
 @macro_template
 def template_with_special_names() -> ast.FunctionDef:
     """Template that uses special names."""
@@ -29,6 +32,7 @@ def template_with_special_names() -> ast.FunctionDef:
         return ast.Constant(value=42)
     return _generated_function
 
+@source_preserving_decorator
 @macro_template
 def template_with_undefined_var() -> ast.FunctionDef:
     """Template that references an undefined variable."""
@@ -36,6 +40,7 @@ def template_with_undefined_var() -> ast.FunctionDef:
         return undefined_var  # This variable is not defined anywhere
     return _generated_function
 
+@source_preserving_decorator
 @macro_template
 def template_with_global_keyword() -> ast.FunctionDef:
     """Template that uses global keyword."""
@@ -44,6 +49,7 @@ def template_with_global_keyword() -> ast.FunctionDef:
         return some_global_var
     return _generated_function
 
+@source_preserving_decorator
 @macro_template
 def template_with_nonlocal_keyword() -> ast.FunctionDef:
     """Template that uses nonlocal keyword."""

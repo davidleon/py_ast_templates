@@ -19,10 +19,12 @@ This implementation is designed to work seamlessly with the accumulator system, 
 ### Basic Usage (Within AST_ACCUMULATOR_BLOCK)
 
 ```python
-from py_ast_templates import CAPTURE_CODE, AST_ACCUMULATOR_BLOCK, MacroExpander
+from py_ast_templates import CAPTURE_CODE, AST_ACCUMULATOR_BLOCK, MacroExpander, macro_template
 
 # Define a macro that uses CAPTURE_CODE within AST_ACCUMULATOR_BLOCK
 source_code = """
+from py_ast_templates import macro_template, AST_ACCUMULATOR_BLOCK, CAPTURE_CODE
+
 @macro_template
 def my_macro():
     with AST_ACCUMULATOR_BLOCK() as acc:
@@ -50,8 +52,12 @@ This would generate calls to `QUASI_QUOTE_BLOCK` for each statement:
 `CAPTURE_CODE` can also be used independently with an implicit accumulator:
 
 ```python
+from py_ast_templates import CAPTURE_CODE, MacroExpander, macro_template
+
 # Define a macro that uses CAPTURE_CODE independently
 source_code = """
+from py_ast_templates import macro_template, CAPTURE_CODE
+
 @macro_template
 def my_macro():
     with CAPTURE_CODE() as captured_ast:
@@ -74,6 +80,8 @@ This approach automatically creates an implicit accumulator and returns the capt
 
 ```python
 source_code = """
+from py_ast_templates import macro_template, AST_ACCUMULATOR_BLOCK, CAPTURE_CODE
+
 @macro_template
 def control_flow_macro():
     with AST_ACCUMULATOR_BLOCK() as acc:
@@ -94,6 +102,8 @@ def control_flow_macro():
 
 ```python
 source_code = """
+from py_ast_templates import macro_template, AST_ACCUMULATOR_BLOCK, CAPTURE_CODE
+
 @macro_template
 def nested_macro():
     with AST_ACCUMULATOR_BLOCK() as acc:
@@ -106,8 +116,7 @@ def nested_macro():
                     pass
     
     return acc
-"""
-```
+"""```
 
 ## Complementary to Existing API
 
@@ -173,9 +182,11 @@ Usage:
 ### Example 1: Simple Code Capture
 
 ```python
-from py_ast_templates import CAPTURE_CODE, AST_ACCUMULATOR_BLOCK, MacroExpander
+from py_ast_templates import CAPTURE_CODE, AST_ACCUMULATOR_BLOCK, MacroExpander, macro_template
 
 source_code = """
+from py_ast_templates import macro_template, AST_ACCUMULATOR_BLOCK, CAPTURE_CODE
+
 @macro_template
 def example_macro():
     with AST_ACCUMULATOR_BLOCK() as acc:
@@ -199,7 +210,11 @@ expanded_code, _ = expander.expand_macros(source_code)
 ### Example 2: Macro Template Usage
 
 ```python
+from py_ast_templates import macro_template, AST_ACCUMULATOR_BLOCK, CAPTURE_CODE, Placeholder
+
 source_code = """
+from py_ast_templates import macro_template, AST_ACCUMULATOR_BLOCK, CAPTURE_CODE, Placeholder
+
 @macro_template
 def create_initializer(var_name: Placeholder[str], initial_value: Placeholder[int]):
     with AST_ACCUMULATOR_BLOCK() as acc:

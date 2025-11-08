@@ -6,6 +6,9 @@ import uuid
 from collections.abc import Callable
 from typing import Any, Generic, TypeVar, Dict, Union
 
+# Import the shared quasi_quote utility
+from .quasi_quote_utils import handle_quasi_quote_literal
+
 T = TypeVar('T')
 
 class Placeholder(Generic[T]):
@@ -14,6 +17,30 @@ class Placeholder(Generic[T]):
     That should be replaced by values from the user's macro call.
     """
     pass
+
+def source_preserving_decorator(func: Callable) -> Callable:
+    """
+    A decorator that preserves the source code and line number of the original function.
+    This should be applied to functions that will later be used with AST template decorators
+    to ensure their source code is available even in environments where inspect.getsource() fails.
+    """
+    try:
+        # Get and store the source code and line number at decoration time
+        source = inspect.getsource(func)
+        func._original_source = source
+        func._original_func = func
+        # Also get the starting line number if possible
+        try:
+            _, start_line = inspect.getsourcelines(func)
+            func._original_start_line = start_line
+        except (OSError, TypeError):
+            # If we can't get the line numbers, that's okay - just store the source
+            func._original_start_line = None
+    except (TypeError, OSError):
+        # If we can't get source now, that's okay - we'll try again later
+        pass
+    
+    return func
 
 def literal_quote(obj: Any) -> ast.AST:
     """
@@ -153,8 +180,28 @@ def ast_template(func: Callable) -> ASTTemplate:
         source = inspect.getsource(func)
         func_ast_list = ast.parse(textwrap.dedent(source)).body
         func_ast = func_ast_list[0]
+        # Store the original source and function for later reference
+        func_ast._original_source = source
+        func_ast._original_func = func
     except (TypeError, OSError) as e:
-        raise ValueError(f"Cannot get source for {func.__name__}: {e}")
+        # If we can't get the source now, try to use stored source if available
+        if hasattr(func, '_original_source'):
+            source = func._original_source
+            func_ast_list = ast.parse(textwrap.dedent(source)).body
+            func_ast = func_ast_list[0]
+        else:
+            # For ast_template, we really need the source code to capture the function body
+            # If we can't get it, this is a critical error
+            raise ValueError(f"Cannot get source for {func.__name__}: {e}. Source code is required for ast_template.")
+
+    if not isinstance(func_ast, ast.FunctionDef | ast.AsyncFunctionDef):
+        raise ValueError("ast_template can only decorate functions.")
+
+    # Extract parameter names
+    param_names = [arg.arg for arg in func_ast.args.args]
+    
+    # Create and return ASTTemplate instance
+    return ASTTemplate(func_ast, param_names)
 
     if not isinstance(func_ast, ast.FunctionDef | ast.AsyncFunctionDef):
         raise ValueError("ast_template can only decorate functions.")
@@ -224,11 +271,22 @@ def structure_template(func: Callable) -> Callable:
         source = inspect.getsource(func)
         func_ast_list = ast.parse(textwrap.dedent(source)).body
         func_ast = func_ast_list[0]
+        # Store the original source and function for later reference
+        func_ast._original_source = source
+        func_ast._original_func = func
     except (TypeError, OSError) as e:
-        raise ValueError(f"Cannot get source for {func.__name__}: {e}")
+        # If we can't get the source now, try to use stored source if available
+        if hasattr(func, '_original_source'):
+            source = func._original_source
+            func_ast_list = ast.parse(textwrap.dedent(source)).body
+            func_ast = func_ast_list[0]
+        else:
+            # For structure_template, we really need the source code to transform the function
+            # If we can't get it, this is a critical error
+            raise ValueError(f"Cannot get source for {func.__name__}: {e}. Source code is required for structure_template.")
 
     if not isinstance(func_ast, ast.FunctionDef | ast.AsyncFunctionDef):
-        raise ValueError("structure_template can only decorate functions.")
+        raise ValueError(f"structure_template can only decorate functions.")
 
     accumulator_name = f"__accumulator_{uuid.uuid4().hex[:8]}__"
 
@@ -303,6 +361,16 @@ def structure_template(func: Callable) -> Callable:
                             result_nodes.append(expr_node)
                         # Return a list of statements (not expressions)
                         return result_nodes
+                elif isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name) and item.context_expr.func.id == 'quasi_quote_literal':
+                    # Handle quasi_quote_literal context manager using shared utility
+                    assign_node = handle_quasi_quote_literal(node, item)
+                    # Return the assignment node directly (it's already a statement)
+                    return assign_node
+                elif isinstance(item.context_expr, ast.Name) and item.context_expr.id == 'quasi_quote_literal':
+                    # Handle direct Name reference: with quasi_quote_literal as target:
+                    assign_node = handle_quasi_quote_literal(node, item)
+                    # Return the assignment node directly (it's already a statement)
+                    return assign_node
             
             return self.generic_visit(node)
 
@@ -344,7 +412,13 @@ def structure_template(func: Callable) -> Callable:
     setattr(new_func, '_is_structure_template_wrapper', True)
     
     # Store the original source code for registry purposes
-    setattr(new_func, '_original_source', source)
+    # Use the stored source if available, otherwise use the source we just retrieved
+    if hasattr(func_ast, '_original_source'):
+        setattr(new_func, '_original_source', func_ast._original_source)
+        setattr(new_func, '_original_func', func_ast._original_func)
+    else:
+        setattr(new_func, '_original_source', source)
+        setattr(new_func, '_original_func', func)
     setattr(new_func, '_original_func', func)
     
     return new_func

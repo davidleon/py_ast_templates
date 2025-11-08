@@ -1,12 +1,13 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template
+from py_ast_templates.core import Placeholder, structure_template, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- New Style Implementation demonstrating minimal AST manipulation ---
 
+@source_preserving_decorator
 @structure_template
 def error_handling_function_structure():
     """Structure template that creates a function with error handling."""
@@ -89,6 +90,7 @@ def error_handling_function_structure():
     # Return the function definition AST
     return [func_def]
 
+@source_preserving_decorator
 @structure_template
 def simple_statement_structure(message: str, value):
     """Structure template that creates simple statements with minimal AST manipulation."""
@@ -116,6 +118,7 @@ def simple_statement_structure(message: str, value):
     # Return both statements
     return [print_stmt, assign_stmt]
 
+@source_preserving_decorator
 @macro_template
 def enhanced_builder(name: Placeholder[str], divisor: Placeholder[int] = 1):
     """New style macro demonstrating the vision of minimal AST manipulation."""

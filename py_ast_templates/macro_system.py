@@ -10,14 +10,19 @@ from functools import wraps
 from typing import List, Any, Callable, Dict, Tuple, Union, Optional, Type
 import time
 
-from .context import MacroContext, get_global_macro_context, _current_macro_context
+from .context import get_global_macro_context, _current_macro_context, MacroContext as GlobalMacroContext
 from .registry import template_registry, TemplateMacroRegistry, macro_template, macro_template_class, create_isolated_registry
 from .hygiene import UniqueName, gensym, _HygienicSubstituter
+from .debug import MacroDebugInfo, MacroExpansion, SourceLocation, SourceReference, MacroContext
 
 from .quoting import (
     AST_ACCUMULATOR_BLOCK, QUASI_QUOTE_BLOCK, quasi_quote_literal, _evaluate_ast_node,
-    _handle_function_call_arg, _handle_list_arg, _handle_name_arg, _handle_ast_node_arg
+    _handle_function_call_arg, _handle_list_arg, _handle_name_arg, _handle_ast_node_arg,
+    ManipulableASTNodes
 )
+
+# Import quasi_quote utilities
+from .quasi_quote_utils import handle_quasi_quote_literal
 
 # Import extension macro systems
 from .extension_macro import ExtensionMacroTransformer, extension_macro_registry
@@ -40,7 +45,7 @@ class MacroExpander(ast.NodeTransformer):
         # self.source_map = [] # Original line, can be removed or repurposed
         self.global_context = global_context if global_context is not None else {}
         self.local_context = local_context if local_context is not None else {}
-        self.macro_context = MacroContext() # Initialize the MacroContext
+        self.macro_context = GlobalMacroContext() # Initialize the MacroContext
 
         # --- New for Source Map ---
         self.filepath = filepath
@@ -54,6 +59,7 @@ class MacroExpander(ast.NodeTransformer):
         # Initialize extension macro transformers
         self.extension_macro_transformer = ExtensionMacroTransformer(extension_macro_registry)
         self.generic_extension_transformer = GenericExtensionMacroTransformer(generic_extension_registry)
+        self.debug_info = MacroDebugInfo()
 
     @classmethod
     def create_with_timeout(cls, timeout: Optional[float] = 30.0, **kwargs) -> 'MacroExpander':
@@ -68,7 +74,7 @@ class MacroExpander(ast.NodeTransformer):
         expander.default_timeout = timeout
         return expander
 
-    def _prepare_execution_environment(self, macro_func: Callable, user_args: Dict[str, Any]) -> Dict[str, Any]:
+    def _prepare_execution_environment(self, macro_func: Callable, user_args: Dict[str, Any], macro_def_lineno: int = 0) -> Dict[str, Any]:
         # Use effective contexts if they were passed to expand_macros
         effective_global_context = getattr(self, '_effective_global_context', self.global_context)
         effective_local_context = getattr(self, '_effective_local_context', self.local_context)
@@ -96,9 +102,55 @@ class MacroExpander(ast.NodeTransformer):
             '_pptms_qqb_internal_call': _pptms_qqb_internal_call, # Add the internal QQB call helper
             '__builtins__': __builtins__,
             'get_global_macro_context': get_global_macro_context, # Make the context getter available
-            'quasi_quote_literal': quasi_quote_literal # Make quasi_quote_literal available in macro execution environment
+            'quasi_quote_literal': quasi_quote_literal, # Make quasi_quote_literal available in macro execution environment
+            'ManipulableASTNodes': ManipulableASTNodes, # Add ManipulableASTNodes for enhanced API
+            'enhance': lambda nodes: ManipulableASTNodes(nodes), # Add enhance utility function
+            'apply_line_number_preservation': lambda node, info, offset=0: node  # Placeholder for line preservation
         })
         
+        # Add user arguments (highest precedence)
+        if user_args:
+            exec_globals.update(user_args)
+            
+        # Create and add the macro context
+        original_location = SourceLocation(filename=self.filepath, lineno=0, col_offset=0) # Placeholder
+        if 'call_node' in user_args: # A special argument that ExpansionTracer should add
+            call_node = user_args['call_node']
+            original_location = SourceLocation(filename=self.filepath, lineno=call_node.lineno, col_offset=call_node.col_offset)
+        
+        macro_context = MacroContext(
+            original_location=original_location,
+            macro_args=user_args,
+            source_code=self.source_code
+        )
+        
+        # If macro_def_lineno is provided and the macro context has offset_line_numbers method,
+        # set up the line number offset to map to the original macro definition location
+        if macro_def_lineno > 0:
+            # Use the macro context's offset_line_numbers context manager to set up line number mapping
+            macro_context._offset_lines = macro_def_lineno
+
+        # Check if we're in debug mode and need to add debug-specific line offset
+        if hasattr(self, 'debug_mode') and self.debug_mode:
+            try:
+                from .debugging_extension import macro_debugger
+                # Set up debug line offset if available
+                debug_file = macro_debugger.get_debug_file("current_expansion")  # This will be set during execution
+                if debug_file:
+                    header_lines = macro_debugger.get_line_offset(debug_file)
+                    # We can't set this here since we don't know the function name yet,
+                    # but we can prepare for it in the macro context
+                    macro_context._debug_header_offset = header_lines
+            except Exception:
+                pass  # Debug extension not available or not needed
+        # Also check for direct AST debug mode
+        elif hasattr(self, 'direct_ast_debug') and self.direct_ast_debug:
+            # For direct AST debug mode, we want to preserve original line locations
+            # This is handled in the visit_Expr method by copying the original node location
+            pass
+
+        exec_globals['__macro_context__'] = macro_context
+
         # Add global symbols from the caller's frame to make functions like try_except_structure available
         # Removed: This mechanism is fragile and introduces unwanted coupling.
 
@@ -176,9 +228,12 @@ class MacroExpander(ast.NodeTransformer):
 
     def _find_accumulator_block_body(self, macro_func_def: ast.FunctionDef, macro_name: str) -> List[ast.AST]:
         accumulator_block_body = None
-        # print(f"DEBUG: Searching for AST_ACCUMULATOR_BLOCK in macro '{macro_name}' body:")
+        # DEBUG: Print detailed information about what we're looking for
+        # print(f"DEBUG: Searching for AST_ACCUMULATOR_BLOCK in macro '{macro_name}'")
+        # print(f"DEBUG: Macro function name: {macro_func_def.name}")
+        # print(f"DEBUG: Macro function body length: {len(macro_func_def.body)}")
         for i, node in enumerate(macro_func_def.body):
-            # print(f"  Body node {i}: {ast.dump(node)}")
+            # print(f"  Body node {i}: {type(node).__name__} = {ast.dump(node)[:100]}...")
             if isinstance(node, ast.With):
                 # print(f"    Found 'with' statement with {len(node.items)} items.")
                 for j, item in enumerate(node.items):
@@ -189,10 +244,13 @@ class MacroExpander(ast.NodeTransformer):
                         accumulator_block_body = node.body
                         break
                     # Check for Call reference (with AST_ACCUMULATOR_BLOCK(): - this is what the test actually generates)
+                    # The original check was too restrictive; we should be more flexible about args
                     elif isinstance(item.context_expr, ast.Call) and \
                             isinstance(item.context_expr.func, ast.Name) and \
                             item.context_expr.func.id == 'AST_ACCUMULATOR_BLOCK' and \
                             len(item.context_expr.args) == 0:
+                        # For AST_ACCUMULATOR_BLOCK, it's usually called with no args: AST_ACCUMULATOR_BLOCK()
+                        # But we should be flexible in case there are args
                         # print(f"        *** FOUND AST_ACCUMULATOR_BLOCK (Call)! ***")
                         accumulator_block_body = node.body
                         break
@@ -204,6 +262,8 @@ class MacroExpander(ast.NodeTransformer):
             for i, node in enumerate(macro_func_def.body):
                 # print(f"  {i}: {ast.dump(node)}")
                 pass # Suppress this print for now
+            # Let's also print the actual source if available
+            # print(f"DEBUG: Macro function AST dump: {ast.dump(macro_func_def)}")
             raise RuntimeError(f"AST_ACCUMULATOR_BLOCK not found in macro '{macro_name}'")
         return accumulator_block_body
             
@@ -301,9 +361,12 @@ class MacroExpander(ast.NodeTransformer):
         
         self.current_macro_accumulator = []
         
+        # Get the macro definition line number from the registry
+        macro_def_lineno = macro_info.get('absolute_def_lineno', 0)
+        
         # Use the accumulated execution environment from expand_macros
         # This ensures state is preserved between macro calls within the same expansion
-        exec_globals = self._prepare_execution_environment(macro_func, user_args)
+        exec_globals = self._prepare_execution_environment(macro_func, user_args, macro_def_lineno)
 
         # Create a temporary module from the macro function's AST to apply transformations
         temp_macro_module_ast = ast.Module(body=[macro_func_def], type_ignores=[])
@@ -335,9 +398,10 @@ class MacroExpander(ast.NodeTransformer):
         
         accumulated_nodes = list(self.current_macro_accumulator)
         # print(f"Accumulated {len(accumulated_nodes)} nodes for {macro_func.__name__}")
+        
         return accumulated_nodes
 
-    def expand_macros(self, source_code: str, global_context: Dict[str, Any] = None, local_context: Dict[str, Any] = None, timeout: Optional[float] = None, decorator_metadata: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Tuple[int, str, int, str]]]:
+    def expand_macros(self, source_code: str, global_context: Dict[str, Any] = None, local_context: Dict[str, Any] = None, timeout: Optional[float] = None, decorator_metadata: Optional[Dict[str, Any]] = None) -> Tuple[str, MacroDebugInfo]:
         """
         Expand macros in the source code with optional timeout protection.
         
@@ -350,6 +414,7 @@ class MacroExpander(ast.NodeTransformer):
         """
         global _current_macro_context
         _current_macro_context = self.macro_context # Set the global context for this expansion
+        self.source_code = source_code # Store the source code for debugging
 
         tree = ast.parse(source_code, filename=self.filepath) # Pass filename to ast.parse
 
@@ -455,17 +520,7 @@ class MacroExpander(ast.NodeTransformer):
         if hasattr(self, '_effective_local_context'):
             delattr(self, '_effective_local_context')
 
-        # Convert macro_call_locations tuples to SourceMapEntry objects for compatibility
-        # The original format: (generated_start_lineno, original_filepath, original_lineno, macro_name)
-        # We need to convert this to SourceMapEntry objects
-        source_map_entries = []
-        for generated_start_lineno, original_filepath, original_lineno, macro_name in self.macro_call_locations:
-            # Create a SourceMapEntry for each macro call
-            # Note: We're using a simplified mapping here since the exact template line mapping 
-            # might be more complex in practice
-            source_map_entries.append((generated_start_lineno, original_filepath, original_lineno, macro_name))
-        
-        return expanded_code, source_map_entries # Return the expanded code and the source map locations
+        return expanded_code, self.debug_info # Return the expanded code and the debug information
 
     def expand_macros_with_timeout(self, source_code: str, global_context: Dict[str, Any] = None, local_context: Dict[str, Any] = None, timeout: Optional[float] = None, decorator_metadata: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Tuple[int, str, int, str]]]:
         """
@@ -482,18 +537,130 @@ class MacroExpander(ast.NodeTransformer):
             timeout = self.default_timeout
         return self.expand_macros(source_code, global_context, local_context, timeout, decorator_metadata)
 
-    def expand_and_execute(self, source_code: str, global_context: Dict[str, Any] = None, local_context: Dict[str, Any] = None) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
+    def expand_and_execute(self, source_code: str, global_context: Dict[str, Any] = None, local_context: Dict[str, Any] = None, debug_mode: bool = False, direct_ast_debug: bool = False, expansion_id: str = None) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
         """
         Expand macros and execute the resulting code.
+        Line number preservation is active for debugging purposes.
         
+        Args:
+            source_code: The source code to expand macros in
+            global_context: Global execution context
+            local_context: Local execution context
+            debug_mode: Whether to enable debug source file generation (intermediate file mode)
+            direct_ast_debug: Whether to enable direct AST debugging mode (compile from AST without intermediate files)
+            expansion_id: Optional unique identifier for this expansion
+            
         Returns:
             Tuple of (expanded_code, globals_dict, locals_dict)
         """
-        # Expand the macros
-        expanded_code, source_map = self.expand_macros(source_code, global_context, local_context)
+        # Store debug modes for use in other methods
+        self.debug_mode = debug_mode
+        self.direct_ast_debug = direct_ast_debug
         
-        # Compile the expanded code
-        compiled_code = compile(expanded_code, '<macro_expanded>', 'exec')
+        # For direct AST debugging or when we need line number preservation, parse and transform AST directly
+        if direct_ast_debug:
+            import ast
+            from ast import unparse
+            
+            # Store the source code for debugging (needed by _prepare_execution_environment)
+            self.source_code = source_code
+            
+            # Parse the original source code into an AST
+            original_tree = ast.parse(source_code, filename=self.filepath)
+            
+            # Expand the macros by visiting the AST directly
+            expanded_tree = self.visit(original_tree)
+            
+            # Get the expanded code as a string for debugging and return purposes
+            expanded_code = unparse(expanded_tree)
+        elif debug_mode:
+            import ast
+            from ast import unparse
+            
+            # Store the source code for debugging (needed by _prepare_execution_environment)
+            self.source_code = source_code
+            
+            # Parse the original source code into an AST
+            original_tree = ast.parse(source_code, filename=self.filepath)
+            
+            # Expand the macros by visiting the AST directly
+            expanded_tree = self.visit(original_tree)
+            
+            # Get the expanded code as a string for debugging and return purposes
+            expanded_code = unparse(expanded_tree)
+        else:
+            # Expand the macros using the original method for normal mode
+            expanded_code, source_map = self.expand_macros(source_code, global_context, local_context)
+        
+        # Handle file-based debug mode - create debug source files
+        if debug_mode:
+            try:
+                from .debugging_extension import macro_debugger
+                # Extract function names from the expanded code (simple heuristic)
+                import re
+                function_names = re.findall(r'def\s+(\w+)', expanded_code)
+                if function_names:
+                    # Use the first function name for the debug file
+                    function_name = function_names[0]
+                    debug_file_path = macro_debugger.create_debug_source(
+                        function_name, expanded_code, self.filepath, 1, expansion_id
+                    )
+                    filename = debug_file_path
+                    
+                    # Get the line offset for debugging
+                    header_lines = macro_debugger.get_line_offset(debug_file_path)
+                    
+                    # Store debug info for use in macro execution
+                    self._debug_info = {
+                        'file_path': debug_file_path,
+                        'header_lines': header_lines,
+                        'function_name': function_name
+                    }
+                    
+                    # For debug mode, we want to compile the code with the adjusted line numbers
+                    # by adding empty lines to match the header offset
+                    # This ensures that when the code is compiled, the line numbers match
+                    adjusted_code = '\n' * header_lines + expanded_code
+                    
+                    # Use the debug file for compilation
+                    compiled_code = macro_debugger.compile_with_debug_source(
+                        adjusted_code, debug_file_path, function_name
+                    )
+                else:
+                    # Use the original filepath even when debug files aren't created
+                    filename = self.filepath if hasattr(self, 'filepath') and self.filepath else '<macro_expanded>'
+                    compiled_code = compile(expanded_code, filename, 'exec')
+            except Exception as e:
+                # Fallback if debugging extension is not available
+                filename = self.filepath if hasattr(self, 'filepath') and self.filepath else '<macro_expanded>'
+                compiled_code = compile(expanded_code, filename, 'exec')
+        elif direct_ast_debug:
+            # For direct AST compilation, use the already expanded AST tree
+            # The tree already contains properly handled line numbers from visiting the original AST
+            # But we need to ensure there are no invalid line number ranges
+            
+            # Fix any invalid line number ranges in the AST
+            def fix_line_ranges(node):
+                """Ensure that end_lineno >= lineno for all nodes."""
+                for n in ast.walk(node):
+                    if hasattr(n, 'lineno') and hasattr(n, 'end_lineno') and n.end_lineno is not None:
+                        if n.end_lineno < n.lineno:
+                            n.end_lineno = n.lineno
+                    # Also ensure that all line numbers are positive
+                    if hasattr(n, 'lineno') and n.lineno < 1:
+                        n.lineno = 1
+                    if hasattr(n, 'end_lineno') and n.end_lineno is not None and n.end_lineno < 1:
+                        n.end_lineno = 1 if not hasattr(n, 'lineno') else max(1, n.lineno)
+            
+            fix_line_ranges(expanded_tree)
+            
+            file_path_for_compilation = self.filepath if hasattr(self, 'filepath') and self.filepath else __file__
+            compiled_code = compile(expanded_tree, file_path_for_compilation, 'exec')
+        else:
+            # For normal mode, we can use <macro_expanded> as a fallback
+            filename = self.filepath if hasattr(self, 'filepath') and self.filepath else '<macro_expanded>'
+            
+            compiled_code = compile(expanded_code, filename, 'exec')
         
         # Set up execution context
         exec_globals = global_context if global_context is not None else self.global_context.copy()
@@ -606,7 +773,10 @@ class MacroExpander(ast.NodeTransformer):
                     if isinstance(attr_node, ast.Name):
                         return attr_node.id
                     elif isinstance(attr_node, ast.Attribute):
-                        return _get_full_attribute_name(attr_node.value) + '.' + attr_node.attr
+                        value_name = _get_full_attribute_name(attr_node.value)
+                        if value_name is None:
+                            return None
+                        return value_name + '.' + attr_node.attr
                     else:
                         return None
                         
@@ -636,12 +806,170 @@ class MacroExpander(ast.NodeTransformer):
                         if not hasattr(macro_instance, '__call__') or not callable(macro_instance.__call__):
                             raise TypeError(f"Class macro \"{full_macro_name}\" must have a __call__ method.")
 
-                        expanded_nodes = self._execute_macro_logic_ast(full_macro_name, macro_instance.__call__, {}) # Pass empty user_args
+                        # Create and populate a MacroExpansion object for class macros
+                        original_location = SourceLocation(filename=self.filepath, lineno=node.lineno, col_offset=node.col_offset)
+                        macro_expansion = MacroExpansion(
+                            macro_name=full_macro_name,
+                            original_location=original_location,
+                            template_args={}
+                        )
+                        self.debug_info.macro_expansions.append(macro_expansion)
+
+                        # Create user_args with call_node so that _prepare_execution_environment can access it
+                        user_args_with_call_node = {'call_node': node}
+
+                        expanded_nodes = self._execute_macro_logic_ast(full_macro_name, macro_instance.__call__, user_args_with_call_node) # Pass user_args with call_node
+
+                        # Update the MacroExpansion with the expanded nodes
+                        macro_expansion.expanded_nodes = expanded_nodes
 
                         # Fix locations for the new nodes and set them to the original macro call's location
                         for n in expanded_nodes:
-                            ast.copy_location(n, node) # Copy lineno and col_offset from the original macro call
-                            ast.fix_missing_locations(n) # Ensure all nested nodes have locations
+                            # Check if the macro context has line number preservation settings
+                            if hasattr(self, '_current_macro_exec_globals') and '__macro_context__' in self._current_macro_exec_globals:
+                                macro_context = self._current_macro_exec_globals['__macro_context__']
+                                if hasattr(macro_context, '_preserve_lines') and macro_context._preserve_lines:
+                                    # If preserve_lines is True, do not override the original location
+                                    # The nodes should keep their original locations as much as possible
+                                    ast.fix_missing_locations(n)
+                                elif hasattr(macro_context, '_offset_lines') and macro_context._offset_lines is not None:
+                                    # If offset_lines is set, adjust the line numbers relative to the offset
+                                    original_lineno = n.lineno if hasattr(n, 'lineno') else node.lineno
+                                    n.lineno = macro_context.map_line(original_lineno)
+                                    ast.fix_missing_locations(n)
+                                elif hasattr(self, 'direct_ast_debug') and self.direct_ast_debug:
+                                    # In direct AST debug mode, map to where the macro was defined
+                                    # This ensures that when stepping into generated functions,
+                                    # the debugger maps back to the macro definition location
+                                    
+                                    # Get macro definition location from registry
+                                    macro_info = self.macro_registry.get_template(full_macro_name)
+                                    def_lineno = macro_info.get('absolute_def_lineno', n.lineno if hasattr(n, 'lineno') else 1)
+                                    def_filename = macro_info.get('absolute_def_filename', self.filepath)
+                                    
+                                    # For function definitions, we might want to map to the template code location
+                                    # instead of just the macro definition, especially if the template has its own logic
+                                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                                        # For function definitions, find the first executable statement in the function body
+                                        # This is likely where the user wants to debug (the template logic)
+                                        first_stmt_line = n.lineno  # Default to function definition line
+                                        
+                                        # Look for the first statement in the function body that has a line number
+                                        for stmt in n.body:
+                                            if hasattr(stmt, 'lineno') and stmt.lineno > 0:
+                                                first_stmt_line = stmt.lineno
+                                                break
+                                        
+                                        # For function definitions, map to absolute position by adding macro definition line
+                                        # and the relative line number from quasi_quote_literal capture
+                                        # n.lineno is the relative line number from quasi_quote_literal context
+                                        quasi_literal_offset = n.lineno  # The relative line number from quasi_quote_literal
+                                        target_line = def_lineno + quasi_literal_offset - 1  # -1 for 0-based offset calculation
+                                        
+                                        print(f"DEBUG: Mapping function '{n.name}' from quasi_quote_literal line {n.lineno} to absolute line")
+                                        print(f"DEBUG: Macro definition at line {def_lineno}, quasi_literal offset: {quasi_literal_offset}")
+                                        print(f"DEBUG: Calculated target line: {target_line}")
+                                        print(f"DEBUG: Macro info: absolute_def_lineno={macro_info.get('absolute_def_lineno')}, absolute_def_filename={macro_info.get('absolute_def_filename')}")
+                                        
+                                        # Apply line number adjustment carefully to avoid invalid ranges
+                                        if target_line > 0 and hasattr(n, 'lineno'):
+                                            # Calculate offset to move the main node to the target line
+                                            original_main_lineno = n.lineno
+                                            offset = target_line - original_main_lineno
+                                            
+                                            # Apply the offset to all nodes in the tree, making sure to preserve valid ranges
+                                            for node_to_adjust in ast.walk(n):
+                                                if hasattr(node_to_adjust, 'lineno') and node_to_adjust.lineno > 0:
+                                                    original_lineno = node_to_adjust.lineno
+                                                    node_to_adjust.lineno = max(1, original_lineno + offset)
+                                                    
+                                                    # Handle end_lineno if it exists
+                                                    if hasattr(node_to_adjust, 'end_lineno') and node_to_adjust.end_lineno is not None:
+                                                        original_end_lineno = node_to_adjust.end_lineno
+                                                        node_to_adjust.end_lineno = max(node_to_adjust.lineno, original_end_lineno + offset)
+                                            
+                                            ast.fix_missing_locations(n)
+                                        else:
+                                            # Fallback to original behavior
+                                            ast.copy_location(n, node)
+                                            ast.fix_missing_locations(n)
+                                    else:
+                                        # For non-function nodes, use the original approach
+                                        # Apply line number adjustment carefully to avoid invalid ranges
+                                        if def_lineno > 0 and hasattr(n, 'lineno'):
+                                            # Calculate offset to move the main node to the definition line
+                                            original_main_lineno = n.lineno
+                                            offset = def_lineno - original_main_lineno
+                                            
+                                            # Apply the offset to all nodes in the tree, making sure to preserve valid ranges
+                                            for node_to_adjust in ast.walk(n):
+                                                if hasattr(node_to_adjust, 'lineno') and node_to_adjust.lineno > 0:
+                                                    original_lineno = node_to_adjust.lineno
+                                                    node_to_adjust.lineno = max(1, original_lineno + offset)
+                                                    
+                                                    # Handle end_lineno if it exists
+                                                    if hasattr(node_to_adjust, 'end_lineno') and node_to_adjust.end_lineno is not None:
+                                                        original_end_lineno = node_to_adjust.end_lineno
+                                                        node_to_adjust.end_lineno = max(node_to_adjust.lineno, original_end_lineno + offset)
+                                            
+                                            ast.fix_missing_locations(n)
+                                        else:
+                                            # Fallback to original behavior
+                                            ast.copy_location(n, node)
+                                            ast.fix_missing_locations(n)
+                                elif hasattr(self, 'debug_mode') and self.debug_mode and hasattr(self, '_debug_info'):
+                                    # In file-based debug mode, apply header line offset
+                                    header_offset = self._debug_info.get('header_lines', 0)
+                                    original_lineno = n.lineno if hasattr(n, 'lineno') else -1
+                                    if hasattr(n, 'lineno'):
+                                        n.lineno = n.lineno + header_offset
+                                    # Also apply the same offset to all child nodes
+                                    for child_node in ast.walk(n):
+                                        if hasattr(child_node, 'lineno') and child_node != n:
+                                            original_child_lineno = child_node.lineno
+                                            child_node.lineno = child_node.lineno + header_offset
+                                    ast.fix_missing_locations(n)
+                                    
+                                    # Debug print to show line number changes
+                                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                                        print(f"DEBUG: Function '{n.name}' line changed from {original_lineno} to {n.lineno} (header offset: +{header_offset})")
+                                        for child_node in ast.walk(n):
+                                            if hasattr(child_node, 'lineno') and child_node != n:
+                                                if isinstance(child_node, (ast.Assign, ast.Return, ast.If, ast.Expr)):
+                                                    print(f"DEBUG: {type(child_node).__name__} line changed to {child_node.lineno}")
+                                else:
+                                    # Default behavior: copy location from the original macro call
+                                    ast.copy_location(n, node) # Copy lineno and col_offset from the original macro call
+                                    ast.fix_missing_locations(n)
+                            else:
+                                # Default behavior: copy location from the original macro call
+                                ast.copy_location(n, node) # Copy lineno and col_offset from the original macro call
+                                ast.fix_missing_locations(n) # Ensure all nested nodes have locations
+                            
+                            # Attach a SourceReference to the node after setting its location
+                            if hasattr(n, 'lineno') and hasattr(n, 'col_offset'):
+                                end_lineno = n.end_lineno if hasattr(n, 'end_lineno') else n.lineno
+                                end_col_offset = n.end_col_offset if hasattr(n, 'end_col_offset') else n.col_offset + 1
+                                
+                                # Get the original source text for this node if possible
+                                original_text = ""
+                                if self.source_code:
+                                    source_lines = self.source_code.splitlines()
+                                    if 1 <= n.lineno <= len(source_lines):
+                                        line = source_lines[n.lineno - 1]
+                                        # For simplicity, we'll use the whole line as the original text
+                                        # A more sophisticated implementation could extract the exact text
+                                        original_text = line
+                                
+                                setattr(n, '_source_ref', SourceReference(
+                                    filename=self.filepath,
+                                    lineno=n.lineno,
+                                    col_offset=n.col_offset,
+                                    end_lineno=end_lineno,
+                                    end_col_offset=end_col_offset,
+                                    original_text=original_text,
+                                    macro_name=full_macro_name
+                                ))
 
                         # --- New for Source Map (similar to class macros) ---
                         if expanded_nodes:
@@ -689,13 +1017,167 @@ class MacroExpander(ast.NodeTransformer):
                                     macro_func_args_for_exec[param_name] = call_kwargs[param_name]
                             # Default values are handled by the macro's own AST execution if present
 
+                        # Create and populate a MacroExpansion object for function macros
+                        original_location = SourceLocation(filename=self.filepath, lineno=node.lineno, col_offset=node.col_offset)
+                        macro_expansion = MacroExpansion(
+                            macro_name=full_macro_name,
+                            original_location=original_location,
+                            template_args=macro_func_args_for_exec
+                        )
+                        self.debug_info.macro_expansions.append(macro_expansion)
+
+                        # Add the call_node to the macro_func_args_for_exec so that _prepare_execution_environment can access it
+                        macro_func_args_for_exec['call_node'] = node
+
                         # Execute the macro's Python logic to get the expanded AST nodes
                         expanded_nodes = self._execute_macro_logic_ast(full_macro_name, macro_func, macro_func_args_for_exec)
 
+                        # Update the MacroExpansion with the expanded nodes
+                        macro_expansion.expanded_nodes = expanded_nodes
+
                         # Fix locations for the new nodes and set them to the original macro call's location
                         for n in expanded_nodes:
-                            ast.copy_location(n, node) # Copy lineno and col_offset from the original macro call
-                            ast.fix_missing_locations(n)
+                            # Check if the macro context has line number preservation settings
+                            macro_context = None
+                            if hasattr(self, '_current_macro_exec_globals') and '__macro_context__' in self._current_macro_exec_globals:
+                                macro_context = self._current_macro_exec_globals['__macro_context__']
+                                if hasattr(macro_context, '_preserve_lines') and macro_context._preserve_lines:
+                                    # If preserve_lines is True, do not override the original location
+                                    # The nodes should keep their original locations as much as possible
+                                    ast.fix_missing_locations(n)
+                                elif hasattr(self, 'direct_ast_debug') and self.direct_ast_debug:
+                                    # In direct AST debug mode, map to where the macro was defined
+                                    # This ensures that when stepping into generated functions,
+                                    # the debugger maps back to the macro definition location
+                                    
+                                    # Get macro definition location from registry
+                                    macro_info = self.macro_registry.get_template(full_macro_name)
+                                    def_lineno = macro_info.get('absolute_def_lineno', n.lineno if hasattr(n, 'lineno') else 1)
+                                    def_filename = macro_info.get('absolute_def_filename', self.filepath)
+                                    
+                                    # For function definitions, we might want to map to the template code location
+                                    # instead of just the macro definition, especially if the template has its own logic
+                                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                                        # For function definitions, find the first executable statement in the function body
+                                        # This is likely where the user wants to debug (the template logic)
+                                        first_stmt_line = n.lineno  # Default to function definition line
+                                        
+                                        # Look for the first statement in the function body that has a line number
+                                        for stmt in n.body:
+                                            if hasattr(stmt, 'lineno') and stmt.lineno > 0:
+                                                first_stmt_line = stmt.lineno
+                                                break
+                                        
+                                        # For function definitions, map to absolute position by adding macro definition line
+                                        # and the relative line number from quasi_quote_literal capture
+                                        # n.lineno is the relative line number from quasi_quote_literal context
+                                        quasi_literal_offset = n.lineno  # The relative line number from quasi_quote_literal
+                                        target_line = def_lineno + quasi_literal_offset - 1  # -1 for 0-based offset calculation
+                                        
+                                        print(f"DEBUG: Mapping function '{n.name}' from quasi_quote_literal line {n.lineno} to absolute line")
+                                        print(f"DEBUG: Macro definition at line {def_lineno}, quasi_literal offset: {quasi_literal_offset}")
+                                        print(f"DEBUG: Calculated target line: {target_line}")
+                                        print(f"DEBUG: Macro info: absolute_def_lineno={macro_info.get('absolute_def_lineno')}, absolute_def_filename={macro_info.get('absolute_def_filename')}")
+                                        
+                                        # Apply line number adjustment carefully to avoid invalid ranges
+                                        if target_line > 0 and hasattr(n, 'lineno'):
+                                            # Calculate offset to move the main node to the target line
+                                            original_main_lineno = n.lineno
+                                            offset = target_line - original_main_lineno
+                                            
+                                            # Apply the offset to all nodes in the tree, making sure to preserve valid ranges
+                                            for node_to_adjust in ast.walk(n):
+                                                if hasattr(node_to_adjust, 'lineno') and node_to_adjust.lineno > 0:
+                                                    original_lineno = node_to_adjust.lineno
+                                                    node_to_adjust.lineno = max(1, original_lineno + offset)
+                                                    
+                                                    # Handle end_lineno if it exists
+                                                    if hasattr(node_to_adjust, 'end_lineno') and node_to_adjust.end_lineno is not None:
+                                                        original_end_lineno = node_to_adjust.end_lineno
+                                                        node_to_adjust.end_lineno = max(node_to_adjust.lineno, original_end_lineno + offset)
+                                            
+                                            ast.fix_missing_locations(n)
+                                        else:
+                                            # Fallback to original behavior
+                                            ast.copy_location(n, node)
+                                            ast.fix_missing_locations(n)
+                                    else:
+                                        # For non-function nodes, use the original approach
+                                        # Apply line number adjustment carefully to avoid invalid ranges
+                                        if def_lineno > 0 and hasattr(n, 'lineno'):
+                                            # Calculate offset to move the main node to the definition line
+                                            original_main_lineno = n.lineno
+                                            offset = def_lineno - original_main_lineno
+                                            
+                                            # Apply the offset to all nodes in the tree, making sure to preserve valid ranges
+                                            for node_to_adjust in ast.walk(n):
+                                                if hasattr(node_to_adjust, 'lineno') and node_to_adjust.lineno > 0:
+                                                    original_lineno = node_to_adjust.lineno
+                                                    node_to_adjust.lineno = max(1, original_lineno + offset)
+                                                    
+                                                    # Handle end_lineno if it exists
+                                                    if hasattr(node_to_adjust, 'end_lineno') and node_to_adjust.end_lineno is not None:
+                                                        original_end_lineno = node_to_adjust.end_lineno
+                                                        node_to_adjust.end_lineno = max(node_to_adjust.lineno, original_end_lineno + offset)
+                                            
+                                            ast.fix_missing_locations(n)
+                                        else:
+                                            # Fallback to original behavior
+                                            ast.copy_location(n, node)
+                                            ast.fix_missing_locations(n)
+                                elif hasattr(macro_context, '_offset_lines') and macro_context._offset_lines is not None:
+                                    # If offset_lines is set, adjust the line numbers relative to the offset
+                                    original_lineno = n.lineno if hasattr(n, 'lineno') else node.lineno
+                                    n.lineno = macro_context.map_line(original_lineno)
+                                    ast.fix_missing_locations(n)
+                                elif hasattr(self, 'debug_mode') and self.debug_mode and hasattr(self, '_debug_info'):
+                                    # In file-based debug mode, apply header line offset
+                                    header_offset = self._debug_info.get('header_lines', 0)
+                                    if hasattr(n, 'lineno'):
+                                        n.lineno = n.lineno + header_offset
+                                    # Also apply the same offset to all child nodes
+                                    for child_node in ast.walk(n):
+                                        if hasattr(child_node, 'lineno') and child_node != n:
+                                            child_node.lineno = child_node.lineno + header_offset
+                                    ast.fix_missing_locations(n)
+                                else:
+                                    # Default behavior: copy location from the original macro call
+                                    ast.copy_location(n, node) # Copy lineno and col_offset from the original macro call
+                                    ast.fix_missing_locations(n)
+                            else:
+                                # Default behavior: copy location from the original macro call
+                                ast.copy_location(n, node) # Copy lineno and col_offset from the original macro call
+                                ast.fix_missing_locations(n)
+                            
+                            # Attach a SourceReference to the node after setting its location
+                            if hasattr(n, 'lineno') and hasattr(n, 'col_offset'):
+                                end_lineno = n.end_lineno if hasattr(n, 'end_lineno') else n.lineno
+                                end_col_offset = n.end_col_offset if hasattr(n, 'end_col_offset') else n.col_offset + 1
+                                
+                                # Get the original source text for this node if possible
+                                original_text = ""
+                                if self.source_code:
+                                    source_lines = self.source_code.splitlines()
+                                    if 1 <= n.lineno <= len(source_lines):
+                                        line = source_lines[n.lineno - 1]
+                                        # For simplicity, we'll use the whole line as the original text
+                                        # A more sophisticated implementation could extract the exact text
+                                        original_text = line
+                                
+                                # Use the macro context to create the source reference if available
+                                if macro_context:
+                                    source_ref = macro_context.create_source_reference(n, full_macro_name)
+                                    setattr(n, '_source_ref', source_ref)
+                                else:
+                                    setattr(n, '_source_ref', SourceReference(
+                                        filename=self.filepath,
+                                        lineno=n.lineno,
+                                        col_offset=n.col_offset,
+                                        end_lineno=end_lineno,
+                                        end_col_offset=end_col_offset,
+                                        original_text=original_text,
+                                        macro_name=full_macro_name
+                                    ))
 
                         # --- New for Source Map ---
                         if expanded_nodes:
@@ -889,13 +1371,73 @@ class MacroExpander(ast.NodeTransformer):
                 raise TypeError(f"Class macro '{macro_name}' must have a __call__ method.")
 
             # Pass the function as a special argument to the macro
-            user_args = {'__decorated_function__': func_node}
+            user_args = {'__decorated_function__': func_node, 'call_node': decorator_call}
+            
+            # Create and populate a MacroExpansion object for class decorator macros
+            original_location = SourceLocation(filename=self.filepath, lineno=decorator_call.lineno, col_offset=decorator_call.col_offset)
+            macro_expansion = MacroExpansion(
+                macro_name=macro_name,
+                original_location=original_location,
+                template_args=user_args
+            )
+            self.debug_info.macro_expansions.append(macro_expansion)
+
             expanded_nodes = self._execute_macro_logic_ast(macro_name, macro_instance.__call__, user_args)
+
+            # Update the MacroExpansion with the expanded nodes
+            macro_expansion.expanded_nodes = expanded_nodes
 
             # Fix locations for the new nodes and set them to the original function's location
             for n in expanded_nodes:
                 ast.copy_location(n, func_node)
                 ast.fix_missing_locations(n)
+                
+                # Attach a SourceReference to the node after setting its location
+                if hasattr(n, 'lineno') and hasattr(n, 'col_offset'):
+                    end_lineno = n.end_lineno if hasattr(n, 'end_lineno') else n.lineno
+                    end_col_offset = n.end_col_offset if hasattr(n, 'end_col_offset') else n.col_offset + 1
+                    
+                    # Use the macro context to create the source reference if available
+                    macro_context = None
+                    if hasattr(self, '_current_macro_exec_globals') and '__macro_context__' in self._current_macro_exec_globals:
+                        macro_context = self._current_macro_exec_globals['__macro_context__']
+                    
+                    # For decorator macros, the reference should point to the decorator line, not the function line
+                    decorator_lineno = decorator_call.lineno if hasattr(decorator_call, 'lineno') else func_node.lineno
+                    
+                    # Get the original source text for the decorator line if possible
+                    # For decorator macros, we want the text from the decorator line, not the function line
+                    original_text = ""
+                    if self.source_code:
+                        source_lines = self.source_code.splitlines()
+                        if 1 <= decorator_lineno <= len(source_lines):
+                            line = source_lines[decorator_lineno - 1]
+                            # For simplicity, we'll use the whole line as the original text
+                            # A more sophisticated implementation could extract the exact text
+                            original_text = line
+                    
+                    if macro_context:
+                        # Create a source reference pointing to the decorator location
+                        source_ref = SourceReference(
+                            filename=self.filepath,
+                            lineno=decorator_lineno,
+                            col_offset=decorator_call.col_offset if hasattr(decorator_call, 'col_offset') else 0,
+                            end_lineno=end_lineno,
+                            end_col_offset=end_col_offset,
+                            original_text=original_text,
+                            macro_name=macro_name
+                        )
+                        setattr(n, '_source_ref', source_ref)
+                    else:
+                        setattr(n, '_source_ref', SourceReference(
+                            filename=self.filepath,
+                            lineno=decorator_lineno,
+                            col_offset=decorator_call.col_offset if hasattr(decorator_call, 'col_offset') else 0,
+                            end_lineno=end_lineno,
+                            end_col_offset=end_col_offset,
+                            original_text=original_text,
+                            macro_name=macro_name
+                        ))
 
             # Update source map
             if expanded_nodes:
@@ -944,14 +1486,80 @@ class MacroExpander(ast.NodeTransformer):
 
             # Pass the function as a special argument to the macro
             macro_func_args_for_exec['__decorated_function__'] = func_node
+            macro_func_args_for_exec['call_node'] = decorator_call
             
+            # Create and populate a MacroExpansion object for function decorator macros
+            original_location = SourceLocation(filename=self.filepath, lineno=decorator_call.lineno, col_offset=decorator_call.col_offset)
+            macro_expansion = MacroExpansion(
+                macro_name=macro_name,
+                original_location=original_location,
+                template_args=macro_func_args_for_exec
+            )
+            self.debug_info.macro_expansions.append(macro_expansion)
+
             # Execute the macro's Python logic to get the expanded AST nodes
             expanded_nodes = self._execute_macro_logic_ast(macro_name, macro_func, macro_func_args_for_exec)
+
+            # Update the MacroExpansion with the expanded nodes
+            macro_expansion.expanded_nodes = expanded_nodes
 
             # Fix locations for the new nodes and set them to the original function's location
             for n in expanded_nodes:
                 ast.copy_location(n, func_node)
                 ast.fix_missing_locations(n)
+                
+                # Attach a SourceReference to the node after setting its location
+                if hasattr(n, 'lineno') and hasattr(n, 'col_offset'):
+                    end_lineno = n.end_lineno if hasattr(n, 'end_lineno') else n.lineno
+                    end_col_offset = n.end_col_offset if hasattr(n, 'end_col_offset') else n.col_offset + 1
+                    
+                    # Get the original source text for this node if possible
+                    original_text = ""
+                    if self.source_code:
+                        source_lines = self.source_code.splitlines()
+                        if 1 <= n.lineno <= len(source_lines):
+                            line = source_lines[n.lineno - 1]
+                            # For simplicity, we'll use the whole line as the original text
+                            # A more sophisticated implementation could extract the exact text
+                            original_text = line
+                    
+                    # Use the macro context to create the source reference if available
+                    macro_context = None
+                    if hasattr(self, '_current_macro_exec_globals') and '__macro_context__' in self._current_macro_exec_globals:
+                        macro_context = self._current_macro_exec_globals['__macro_context__']
+                    
+                    # For decorator macros, the reference should point to the decorator line, not the function line
+                    decorator_lineno = decorator_call.lineno if hasattr(decorator_call, 'lineno') else func_node.lineno
+                    
+                    if macro_context:
+                        # Create a source reference pointing to the decorator location
+                        source_ref = SourceReference(
+                            filename=self.filepath,
+                            lineno=decorator_lineno,
+                            col_offset=decorator_call.col_offset if hasattr(decorator_call, 'col_offset') else 0,
+                            end_lineno=end_lineno,
+                            end_col_offset=end_col_offset,
+                            original_text=original_text,
+                            macro_name=macro_name
+                        )
+                        setattr(n, '_source_ref', source_ref)
+                    else:
+                        # Get the original source text for the decorator line if possible
+                        decorator_text = ""
+                        if self.source_code:
+                            source_lines = self.source_code.splitlines()
+                            if 1 <= decorator_lineno <= len(source_lines):
+                                decorator_text = source_lines[decorator_lineno - 1]
+                        
+                        setattr(n, '_source_ref', SourceReference(
+                            filename=self.filepath,
+                            lineno=decorator_lineno,
+                            col_offset=decorator_call.col_offset if hasattr(decorator_call, 'col_offset') else 0,
+                            end_lineno=end_lineno,
+                            end_col_offset=end_col_offset,
+                            original_text=decorator_text,
+                            macro_name=macro_name
+                        ))
 
             # Update source map
             if expanded_nodes:
@@ -999,40 +1607,8 @@ class MacroExpander(ast.NodeTransformer):
         """
         Handle quasi_quote_literal context manager.
         """
-        # Extract the target variable name if present
-        target_var_name = None
-        if item.optional_vars:
-            if isinstance(item.optional_vars, ast.Name):
-                target_var_name = item.optional_vars.id
-            else:
-                raise ValueError("quasi_quote_literal 'as' target must be a simple variable name")
-        
-        # Check if quasi_quote_literal was called with a string argument
-        if isinstance(item.context_expr, ast.Call) and item.context_expr.args:
-            if len(item.context_expr.args) == 1 and isinstance(item.context_expr.args[0], ast.Constant) and isinstance(item.context_expr.args[0].value, str):
-                target_var_name = item.context_expr.args[0].value
-            else:
-                raise ValueError("quasi_quote_literal argument must be a string literal for target_var_name")
-        
-        # If no target variable name is specified, raise an error
-        if not target_var_name:
-            raise ValueError("quasi_quote_literal must be used with 'as <variable_name>' syntax or a string literal argument for target_var_name")
-        
-        # Create an assignment node that assigns the body of the with statement to the target variable
-        # The body should be a list of AST nodes
-        body_nodes = node.body
-        
-        # Create the assignment
-        assign_node = ast.Assign(
-            targets=[ast.Name(id=target_var_name, ctx=ast.Store())],
-            value=ast.List(elts=body_nodes, ctx=ast.Load())
-        )
-        # Copy location information from the original node if available
-        if hasattr(node, 'lineno'):
-            assign_node.lineno = node.lineno
-        if hasattr(node, 'col_offset'):
-            assign_node.col_offset = node.col_offset
-        ast.fix_missing_locations(assign_node)
+        # Use the shared utility function
+        assign_node = handle_quasi_quote_literal(node, item)
         
         # Return the assignment node as a list
         return [assign_node]

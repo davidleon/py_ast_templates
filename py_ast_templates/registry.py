@@ -27,14 +27,32 @@ class TemplateMacroRegistry:
             # Use the original source code for structure templates
             source_code = getattr(func, '_original_source')
             original_func = getattr(func, '_original_func')
+        elif hasattr(func, '_is_transformed_by_structure_template') and hasattr(func, '_original_func'):
+            # This is a structure template that couldn't get source, but we still have the original func
+            original_func = getattr(func, '_original_func')
+            try:
+                source_code = inspect.getsource(original_func)
+            except (TypeError, OSError) as e:
+                # If we can't get the source from the original function either, this is a critical error
+                raise ValueError(f"Cannot get source for {original_func.__name__} (structure template): {e}")
         else:
             # Use the normal source code for regular functions
-            source_code = inspect.getsource(func)
-            original_func = func
+            try:
+                source_code = inspect.getsource(func)
+                original_func = func
+            except (TypeError, OSError) as e:
+                # For all template functions, we need the source code
+                raise ValueError(f"Cannot get source for {func.__name__}: {e}")
             
         dedented_source_code = textwrap.dedent(source_code)
         func_ast = ast.parse(dedented_source_code)
-        absolute_def_lineno = inspect.getsourcelines(original_func)[1] # Correctly extract the line number
+        try:
+            absolute_def_lineno = inspect.getsourcelines(original_func)[1] # Correctly extract the line number
+            absolute_def_filename = inspect.getsourcefile(original_func)  # Get the file where macro is defined
+        except (TypeError, OSError) as e:
+            # If we can't get the source lines, use a default value
+            absolute_def_lineno = 0
+            absolute_def_filename = None
 
         # The func_ast will contain a Module node, and its body will have the FunctionDef
         if not func_ast.body or not isinstance(func_ast.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -98,6 +116,7 @@ class TemplateMacroRegistry:
             'return_type': signature.return_annotation if signature.return_annotation is not inspect.Parameter.empty else None,
             'source_code': source_code,
             'absolute_def_lineno': absolute_def_lineno,
+            'absolute_def_filename': absolute_def_filename,  # Store the file path where macro is defined
             'simple_name': simple_name,
             'metadata': macro_metadata
         }

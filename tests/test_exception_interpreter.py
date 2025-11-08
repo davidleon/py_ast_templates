@@ -7,12 +7,13 @@ from contextlib import redirect_stderr
 
 from py_ast_templates.macro_system import macro_template_class, MacroExpander, AST_ACCUMULATOR_BLOCK, QUASI_QUOTE_BLOCK
 from py_ast_templates.registry import template_registry
-from py_ast_templates.core import structure_template
+from py_ast_templates.core import structure_template, source_preserving_decorator
 from py_ast_templates.compiler import compile_ast, exec_ast
 from py_ast_templates.exception_interpreter import install_exception_hook, uninstall_exception_hook
 
 # Define a simple class-based macro that generates an error
 # Define a structure template for the error AST
+@source_preserving_decorator
 @structure_template
 def _error_ast_structure():
     # The content here is what would be emitted
@@ -65,7 +66,8 @@ def test_exception_interpretation_subprocess(tmp_path):
     temp_script_path = tmp_path / "temp_script.py"
     
     expanded_code_json = json.dumps(expanded_code)
-    source_map_data_json = json.dumps(source_map_data)
+    # Convert MacroDebugInfo to JSON serializable format
+    source_map_data_json = json.dumps(source_map_data.to_json_serializable())
     
     # The content of the temporary script
     script_content = textwrap.dedent(f'''

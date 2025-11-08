@@ -7,19 +7,21 @@ Tests for the transformer module to improve coverage.
 import ast
 import pytest
 from py_ast_templates.transformer import ContextSplicer, TemplateASTTransformer
-from py_ast_templates.core import Placeholder
+from py_ast_templates.core import Placeholder, source_preserving_decorator
 from py_ast_templates.registry import template_registry, macro_template
 from py_ast_templates.hygiene import gensym, UniqueName
 from py_ast_templates.quoting import AST_ACCUMULATOR_BLOCK
 
 
 # Define templates at module level so they get registered properly
+@source_preserving_decorator
 @macro_template
 def simple_template(value: Placeholder[str]):
     with AST_ACCUMULATOR_BLOCK():
         pass
 
 
+@source_preserving_decorator
 @macro_template
 def scope_template(x: Placeholder[int]):
     with AST_ACCUMULATOR_BLOCK():
@@ -27,12 +29,14 @@ def scope_template(x: Placeholder[int]):
         return y
 
 
+@source_preserving_decorator
 @macro_template
 def assign_template(x: Placeholder[int]):
     with AST_ACCUMULATOR_BLOCK():
         pass
 
 
+@source_preserving_decorator
 @macro_template
 def expression_template(value: Placeholder[str]):
     with AST_ACCUMULATOR_BLOCK():

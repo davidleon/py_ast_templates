@@ -1,12 +1,13 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template, ast_template
+from py_ast_templates.core import Placeholder, structure_template, ast_template, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- Advanced ast_template examples ---
 
+@source_preserving_decorator
 @ast_template
 def complex_function_template():
     def add_function(x, y):
@@ -17,6 +18,7 @@ def complex_function_template():
             print(f"Non-positive result: {sum_result}")
         return sum_result
 
+@source_preserving_decorator
 @ast_template
 def try_except_template(func_call):
     try:
@@ -25,6 +27,7 @@ def try_except_template(func_call):
         print(f"Error occurred: {e}")
         return None
 
+@source_preserving_decorator
 @structure_template
 def complex_function_structure():
     """Structure template that creates a complex function using ast_template."""
@@ -32,6 +35,7 @@ def complex_function_structure():
     ast_nodes = complex_function_template.apply()
     return ast_nodes
 
+@source_preserving_decorator
 @structure_template
 def try_except_structure(call_expr):
     """Structure template that wraps code in try-except using ast_template."""
@@ -39,6 +43,7 @@ def try_except_structure(call_expr):
     ast_nodes = try_except_template.apply(func_call=call_expr)
     return ast_nodes
 
+@source_preserving_decorator
 @macro_template
 def advanced_builder(func_name: Placeholder[str]):
     """Advanced macro demonstrating complex ast_template usage."""

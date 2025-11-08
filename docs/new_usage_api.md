@@ -2,6 +2,26 @@
 
 This document provides an overview of how to use the `py_ast_templates` library to define and apply $\text{AST}$ macros, incorporating the new structural generation features including the `ast_template` decorator.
 
+## Important Note on Imports
+
+For convenience and to avoid common import errors, all core components like `macro_template`, `ast_template`, `structure_template`, `QUASI_QUOTE_BLOCK`, and `quasi_quote_literal` are re-exported at the top level of the `py_ast_templates` package.
+
+**Recommended Import Style:**
+
+```python
+from py_ast_templates import (
+    macro_template,
+    macro_template_class,
+    ast_template,
+    structure_template,
+    QUASI_QUOTE_BLOCK,
+    quasi_quote_literal,
+    # ... other re-exported components as needed
+)
+```
+
+**Avoid importing directly from submodules** (e.g., `from py_ast_templates.core import ast_template`) unless you have a specific reason to do so, as this can lead to confusion and incorrect paths for re-exported symbols.
+
 ## 1\. Defining a Macro Template & Local State (Logic Layer)
 
 Macro logic can be defined using simple functions (`@macro_template`) or stateful classes (`@macro_template_class`) for more complex, multi-step $\text{AST}$ generation.
@@ -19,7 +39,7 @@ The `@macro_template_class` decorator marks a class used to organize macro logic
 **Example:**
 
 ```python
-from py_ast_templates.core import macro_template, macro_template_class, QUASI_QUOTE_BLOCK, ast_template
+from py_ast_templates import macro_template, macro_template_class, QUASI_QUOTE_BLOCK, ast_template, structure_template
 
 # Assumed utility function for generating complex AST fragments
 @structure_template
@@ -72,8 +92,7 @@ The `@structure_template` decorator registers a function whose execution is **in
 **Example:**
 
 ```python
-from py_ast_templates.core import structure_template, ast_template
-from py_ast_templates.core import QUASI_QUOTE_BLOCK # Assumed available globally
+from py_ast_templates import structure_template, ast_template, QUASI_QUOTE_BLOCK # All re-exported at top-level
 
 # Example AST template for common patterns
 @ast_template
@@ -110,8 +129,7 @@ The `@ast_template` decorator captures a function's body as an AST template that
 **Example:**
 
 ```python
-from py_ast_templates.core import ast_template, structure_template
-from py_ast_templates.macro_system import QUASI_QUOTE_BLOCK
+from py_ast_templates import ast_template, structure_template, QUASI_QUOTE_BLOCK # All re-exported at top-level
 
 # Define AST template
 @ast_template
@@ -151,8 +169,7 @@ def print_structure_explicit(msg: str):
 
 **Example with Gensym:**
 ```python
-from py_ast_templates.core import ast_template, structure_template
-from py_ast_templates.macro_system import gensym
+from py_ast_templates import ast_template, structure_template, gensym
 
 @ast_template
 def assignment_template(var_name, value):
@@ -186,7 +203,7 @@ The `quasi_quote_literal` context manager forces the $\text{MacroExpander}$ to t
 
 ```python
 import ast
-from py_ast_templates.core import macro_template, quasi_quote_literal, QUASI_QUOTE_BLOCK
+from py_ast_templates import macro_template, quasi_quote_literal, QUASI_QUOTE_BLOCK
 
 @macro_template
 def my_macro_with_quoted_code():

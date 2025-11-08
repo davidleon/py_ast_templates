@@ -1,12 +1,13 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template
+from py_ast_templates.core import Placeholder, source_preserving_decorator, structure_template
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- Simplified structure templates using quasi_quote_literal ---
 
+@source_preserving_decorator
 @structure_template
 def conditional_block_structure(condition_value: bool, true_message: str, false_message: str):
     """Structure template that creates a conditional block."""
@@ -34,6 +35,7 @@ def conditional_block_structure(condition_value: bool, true_message: str, false_
     )
     return [conditional_ast]
 
+@source_preserving_decorator
 @structure_template
 def loop_block_structure(iterations: int, message: str):
     """Structure template that creates a loop block."""
@@ -67,6 +69,7 @@ def loop_block_structure(iterations: int, message: str):
     
     return [loop_ast]
 
+@source_preserving_decorator
 @macro_template
 def generate_conditional_code(condition: Placeholder[bool], true_msg: Placeholder[str], false_msg: Placeholder[str]):
     """Macro that generates a conditional block using the new API."""
@@ -74,6 +77,7 @@ def generate_conditional_code(condition: Placeholder[bool], true_msg: Placeholde
         cond_nodes = conditional_block_structure(condition, true_msg, false_msg)
         QUASI_QUOTE_BLOCK(cond_nodes)
 
+@source_preserving_decorator
 @macro_template
 def generate_loop_code(count: Placeholder[int], message: Placeholder[str]):
     """Macro that generates a loop block using the new API."""

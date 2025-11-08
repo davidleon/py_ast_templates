@@ -1,7 +1,7 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template
+from py_ast_templates.core import Placeholder, source_preserving_decorator, structure_template
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
@@ -52,6 +52,7 @@ def try_except_structure(user_code: Placeholder[str], handler_choice: Placeholde
     
     return [try_except_ast]
 
+@source_preserving_decorator
 @macro_template
 def safe_execute(user_code: Placeholder[str], handler_type: Placeholder[str] = "log_and_reraise"):
     """Simple macro that wraps user code in a try-except block."""

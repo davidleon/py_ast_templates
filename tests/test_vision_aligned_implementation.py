@@ -1,12 +1,13 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template
+from py_ast_templates.core import Placeholder, source_preserving_decorator, structure_template
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- Vision-Aligned Implementation demonstrating the new API benefits ---
 
+@source_preserving_decorator
 @structure_template
 def math_operations_structure(op_type: str):
     """Structure template that creates math operations with cleaner organization.
@@ -42,6 +43,7 @@ def math_operations_structure(op_type: str):
     # Emit the result AST node
     QUASI_QUOTE_BLOCK([result])
 
+@source_preserving_decorator
 @structure_template
 def logging_statements_structure(message: str):
     """Structure template that creates logging statements.
@@ -67,6 +69,7 @@ def logging_statements_structure(message: str):
     # Emit both statements
     QUASI_QUOTE_BLOCK([print_stmt, log_stmt])
 
+@source_preserving_decorator
 @macro_template
 def math_processor(component_name: Placeholder[str], operation: Placeholder[str] = "addition"):
     """Vision-aligned macro that demonstrates the benefits of the new API.

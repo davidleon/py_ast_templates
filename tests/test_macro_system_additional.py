@@ -9,7 +9,7 @@ import os
 
 from py_ast_templates.macro_system import MacroExpander, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry, TemplateMacroRegistry
-from py_ast_templates.core import Placeholder # Keep Placeholder for macro definitions
+from py_ast_templates.core import Placeholder # Keep Placeholder for macro definitions, source_preserving_decorator
 from py_ast_templates.hygiene import gensym, UniqueName # Import UniqueName
 
 # Macro definitions (now as regular functions)

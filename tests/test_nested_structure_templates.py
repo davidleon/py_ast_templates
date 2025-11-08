@@ -1,12 +1,13 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template
+from py_ast_templates.core import Placeholder, source_preserving_decorator, structure_template
 from py_ast_templates.macro_system import macro_template, MacroExpander, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- Nested Structure Template Examples ---
 
+@source_preserving_decorator
 @structure_template
 def nested_math_operation_structure(op_type: str, left_expr, right_expr):
     """Structure template that creates nested math operations."""
@@ -34,6 +35,7 @@ def nested_math_operation_structure(op_type: str, left_expr, right_expr):
     # Return the operation AST node
     return operation
 
+@source_preserving_decorator
 @structure_template
 def complex_expression_structure(base_value: int):
     """Structure template that creates a complex nested expression."""
@@ -45,6 +47,7 @@ def complex_expression_structure(base_value: int):
     # Return the final complex expression
     return final_op
 
+@source_preserving_decorator
 @structure_template
 def conditional_assignment_structure(var_name: str, condition_value: int, true_value, false_value):
     """Structure template that creates a conditional assignment."""
@@ -69,6 +72,7 @@ def conditional_assignment_structure(var_name: str, condition_value: int, true_v
     # Return the assignment statement
     return [assignment]
 
+@source_preserving_decorator
 @structure_template
 def nested_loop_structure(iter_var: str, range_end: int, inner_operation):
     """Structure template that creates nested loops."""
@@ -101,6 +105,7 @@ def nested_loop_structure(iter_var: str, range_end: int, inner_operation):
 
 # --- Macro Using Nested Structure Templates ---
 
+@source_preserving_decorator
 @macro_template
 def complex_calculator_macro(name: Placeholder[str], base_value: Placeholder[int]):
     """Macro that demonstrates nested structure template usage."""

@@ -1,32 +1,37 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template, ast_template
+from py_ast_templates.core import Placeholder, structure_template, ast_template, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- AST templates with gensym support ---
 
+@source_preserving_decorator
 @ast_template
 def assignment_template(var_name, value):
     var_name = value  # This will be replaced with the actual variable name
 
+@source_preserving_decorator
 @ast_template
 def function_template(var_name, value):
     def process():
         var_name = value
         return var_name
 
+@source_preserving_decorator
 @structure_template
 def assignment_structure(var_name, value):
     """Structure template that creates an assignment using ast_template with gensym support."""
     return assignment_template(var_name, value)
 
+@source_preserving_decorator
 @structure_template
 def function_structure(var_name, value):
     """Structure template that creates a function with assignment using ast_template with gensym support."""
     return function_template(var_name, value)
 
+@source_preserving_decorator
 @macro_template
 def gensym_builder(name: Placeholder[str], initial_value: Placeholder[int] = 0):
     """Macro that demonstrates gensym symbol usage."""

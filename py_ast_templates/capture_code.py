@@ -77,8 +77,23 @@ def capture_code_block(func):
         
         if not isinstance(func_ast.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
             raise ValueError("capture_code_block can only decorate functions.")
+        
+        # Store the original source and function for later reference
+        func_ast.body[0]._original_source = source
+        func_ast.body[0]._original_func = func
             
         # Return the body of the function as AST nodes
         return func_ast.body[0].body
     except (TypeError, OSError) as e:
-        raise ValueError(f"Cannot get source for {func.__name__}: {e}")
+        # If we can't get the source now, try to use stored source if available
+        if hasattr(func, '_original_source'):
+            source = func._original_source
+            func_ast = ast.parse(textwrap.dedent(source))
+            
+            if not isinstance(func_ast.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+                raise ValueError("capture_code_block can only decorate functions.")
+                
+            # Return the body of the function as AST nodes
+            return func_ast.body[0].body
+        else:
+            raise ValueError(f"Cannot get source for {func.__name__}: {e}")

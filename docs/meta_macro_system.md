@@ -65,6 +65,9 @@ We have comprehensive tests that verify:
 ## Example Usage
 
 ```python
+import ast
+from py_ast_templates import structure_template, macro_template, AST_ACCUMULATOR_BLOCK, QUASI_QUOTE_BLOCK, Placeholder
+
 # Structure template
 @structure_template
 def print_template(message: str):

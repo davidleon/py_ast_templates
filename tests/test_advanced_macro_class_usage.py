@@ -1,17 +1,14 @@
-"""
-Advanced tests for @macro_template_class demonstrating complex state management
-and encapsulation benefits as described in the PPTMS specification.
-"""
 import pytest
 import ast
 import textwrap
-from py_ast_templates.core import Placeholder, structure_template
+from py_ast_templates.core import Placeholder, structure_template, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template_class, macro_template, MacroExpander, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK, gensym
 from py_ast_templates.registry import create_isolated_registry, registry_context
 
 
 # --- Advanced Structure Templates for Complex AST Generation ---
 
+@source_preserving_decorator
 @structure_template
 def complex_loop_structure(loop_var: str, iterations: int, body_statements):
     """Structure template for generating complex loop constructs with nested statements."""
@@ -44,6 +41,7 @@ def complex_loop_structure(loop_var: str, iterations: int, body_statements):
     return [loop_var_assign, while_loop]
 
 
+@source_preserving_decorator
 @structure_template
 def conditional_block_structure(condition_var: str, true_statements, false_statements):
     """Structure template for generating if-else blocks with complex statements."""
@@ -55,6 +53,7 @@ def conditional_block_structure(condition_var: str, true_statements, false_state
     return [if_else]
 
 
+@source_preserving_decorator
 @structure_template
 def function_definition_structure(func_name: str, params, body_statements):
     """Structure template for generating function definitions."""

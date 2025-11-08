@@ -3,11 +3,12 @@ Test demonstrating the integration of template-based extension macros
 """
 import sys
 
-from py_ast_templates.core import ast_template
+from py_ast_templates.core import ast_template, source_preserving_decorator
 from py_ast_templates.generic_extension_macro import generic_macro_extension
 
 
 # Create an ast_template that can be used by extension macros
+@source_preserving_decorator
 @ast_template
 def simple_call_pattern(func, arg):
     """

@@ -1,11 +1,12 @@
 import pytest
 import ast
 import textwrap
-from py_ast_templates.core import Placeholder, structure_template
+from py_ast_templates.core import Placeholder, source_preserving_decorator, structure_template
 from py_ast_templates.macro_system import macro_template_class, MacroExpander, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 
 # --- New Style Implementation using new API ---
 
+@source_preserving_decorator
 @structure_template
 def print_statement_structure(message: str):
     """Structure template for a simple print statement."""
@@ -16,6 +17,7 @@ def print_statement_structure(message: str):
     ))
     QUASI_QUOTE_BLOCK([print_ast])
 
+@source_preserving_decorator
 @structure_template
 def assignment_statement_structure(var_name: str, value):
     """Structure template for variable assignment."""

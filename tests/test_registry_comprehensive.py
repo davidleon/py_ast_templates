@@ -4,7 +4,7 @@ import os
 
 
 from py_ast_templates.registry import TemplateMacroRegistry, macro_template, macro_template_class, create_isolated_registry
-from py_ast_templates.core import Placeholder
+from py_ast_templates.core import Placeholder, source_preserving_decorator
 from py_ast_templates.quoting import AST_ACCUMULATOR_BLOCK
 
 import pytest

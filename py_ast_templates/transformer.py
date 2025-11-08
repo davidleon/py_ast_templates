@@ -185,7 +185,7 @@ class TemplateASTTransformer(ast.NodeTransformer):
                 return new_node
 
             # 4. Check special names (ast, Placeholder, macro_template, etc.)
-            if node.id in ['ast', 'Placeholder', 'macro_template', 'gensym', 'UniqueName', 'QUASI_QUOTE_BLOCK', 'AST_ACCUMULATOR_BLOCK', 'quasi_quote_literal', 'inspect', 'get_global_macro_context']:
+            if node.id in ['ast', 'Placeholder', 'macro_template', 'gensym', 'UniqueName', 'QUASI_QUOTE_BLOCK', 'AST_ACCUMULATOR_BLOCK', 'quasi_quote_literal', 'inspect', 'get_global_macro_context', 'source_preserving_decorator']:
                 return node
 
             # 5. Check built-ins (lowest priority)

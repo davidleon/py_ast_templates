@@ -6,6 +6,14 @@ import pytest
 from py_ast_templates.easy_ast import easy_ast_template
 
 
+"""
+Test cases for the Easy AST Template System
+"""
+import ast
+import pytest
+from py_ast_templates.easy_ast import easy_ast_template
+
+
 @easy_ast_template
 def generate_query(table, columns=None):
     """Write normal Python code that becomes AST nodes."""

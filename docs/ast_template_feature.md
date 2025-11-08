@@ -11,7 +11,7 @@ The `@ast_template` decorator captures a function's body as an AST template that
 ### Basic Usage
 
 ```python
-from py_ast_templates.core import ast_template
+from py_ast_templates import ast_template
 
 @ast_template
 def simple_print_template(message):
@@ -25,8 +25,7 @@ ast_nodes = simple_print_template("Hello, World!")  # 更简洁的语法
 ### Using in Structure Templates
 
 ```python
-from py_ast_templates.core import ast_template, structure_template
-from py_ast_templates.macro_system import QUASI_QUOTE_BLOCK
+from py_ast_templates import ast_template, structure_template, QUASI_QUOTE_BLOCK, macro_template, AST_ACCUMULATOR_BLOCK
 
 # 定义AST模板
 @ast_template

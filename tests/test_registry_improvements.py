@@ -3,13 +3,14 @@ Test the improved registry system to make sure it's more intuitive to use.
 """
 import pytest
 from py_ast_templates.registry import TemplateMacroRegistry, template_registry, macro_template, create_isolated_registry
-from py_ast_templates.core import Placeholder
+from py_ast_templates.core import Placeholder, source_preserving_decorator
 from py_ast_templates.quoting import AST_ACCUMULATOR_BLOCK, QUASI_QUOTE_BLOCK
 from py_ast_templates.macro_system import MacroExpander
 import ast
 
 
 # Define a global macro template for tests that expect it to exist
+@source_preserving_decorator
 @macro_template
 def example_macro_template1(value: Placeholder[int]):
     """A simple test macro template."""

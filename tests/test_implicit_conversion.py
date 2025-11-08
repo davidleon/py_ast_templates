@@ -1,12 +1,13 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder
+from py_ast_templates.core import Placeholder, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.quoting import quasi_quote_literal
 from py_ast_templates.registry import create_isolated_registry
 
 
+@source_preserving_decorator
 @macro_template
 def implicit_conversion_macro(name: Placeholder[str]):
     """Test macro that demonstrates QUASI_QUOTE_BLOCK attempting to implicitly convert function objects."""
@@ -37,6 +38,7 @@ def nested_function_macro_with_fallback(name: Placeholder[str]):
         QUASI_QUOTE_BLOCK(nested_func_ast)
 
 
+@source_preserving_decorator
 @macro_template
 def control_flow_macro(name: Placeholder[str]):
     """Test macro that captures function with control flow using quasi_quote_literal."""

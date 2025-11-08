@@ -158,18 +158,33 @@ except Exception as {exception_var.id}:
 
 ### 1.8. `QUASI_QUOTE_BLOCK` (Function)
 *   **Source**: `py_ast_templates/quoting.py`
-*   **Functionality**: The explicit command to emit AST nodes into the current `AST_ACCUMULATOR_BLOCK`. When called within a `@structure_template` function, it's transformed to append its argument (as an AST node) to the decorator-injected accumulator. When called directly within a `@macro_template`'s `AST_ACCUMULATOR_BLOCK`, it appends its argument to the main macro accumulator. It expects its argument to be an `ast.AST` node or a list of `ast.AST` nodes.
+*   **Functionality**: The explicit command to emit AST nodes into the current `AST_ACCUMULATOR_BLOCK`. When called within a `@structure_template` function, it's transformed to append its argument (as an AST node) to the decorator-injected accumulator. When called directly within a `@macro_template`'s `AST_ACCUMULATOR_BLOCK`, it appends its argument to the main macro accumulator. It expects its argument to be an `ast.AST` node, a list of `ast.AST` nodes, or a string containing valid Python code.
 *   **API**:
     ```python
     def QUASI_QUOTE_BLOCK(arg_node: Any, _accumulator: List[ast.AST]):
         # ... implementation ...
     ```
-    *   `arg_node`: The AST node (or list of AST nodes) to be emitted.
+    *   `arg_node`: The AST node (or list of AST nodes) to be emitted, or a string containing valid Python code.
     *   `_accumulator`: The list where the AST nodes are accumulated (injected by the `MacroExpander` or `@structure_template`).
 *   **Usage**:
     ```python
+    # Traditional AST node usage
     QUASI_QUOTE_BLOCK(ast.parse("print('Hello')").body[0])
     QUASI_QUOTE_BLOCK([ast.parse("x = 1").body[0], ast.parse("y = 2").body[0]])
+    
+    # New string-based usage (enhanced functionality)
+    QUASI_QUOTE_BLOCK("print('Hello from string macro')")
+    QUASI_QUOTE_BLOCK("x = 42\ny = x * 2")
+    QUASI_QUOTE_BLOCK(f"print('Value is: {some_variable}')")
+    
+    # Multi-line string usage
+    QUASI_QUOTE_BLOCK("""
+    def helper_function():
+        return "This is a helper"
+    
+    result = helper_function()
+    print(result)
+    """)
     ```
 
 ### 1.9. `quasi_quote_literal` (Context Manager)
@@ -312,6 +327,137 @@ except Exception as {exception_var.id}:
     *   `register_template(name, func)`: Registers a function-based macro.
     *   `get_template(name)`: Retrieves metadata for a registered macro.
     *   `register_class_template(name, cls)`: Registers a class-based macro.
+
+### 1.15. `SourceLocation` (Data Class)
+*   **Source**: `py_ast_templates/debug.py`
+*   **Functionality**: Represents a location in a source file, used for debugging and source mapping.
+*   **API**:
+    ```python
+    @dataclass
+    class SourceLocation:
+        filename: str
+        lineno: int
+        col_offset: int
+    ```
+    *   `filename`: The source file name.
+    *   `lineno`: The line number (1-indexed).
+    *   `col_offset`: The column offset.
+
+### 1.16. `SourceReference` (Data Class)
+*   **Source**: `py_ast_templates/debug.py`
+*   **Functionality**: Represents a reference to a piece of original source code, used for debugging and source mapping.
+*   **API**:
+    ```python
+    @dataclass
+    class SourceReference:
+        filename: str
+        lineno: int
+        col_offset: int
+        end_lineno: int
+        end_col_offset: int
+        original_text: str
+        macro_name: Optional[str] = None
+    ```
+    *   `filename`: The source file name.
+    *   `lineno`: The starting line number (1-indexed).
+    *   `col_offset`: The starting column offset.
+    *   `end_lineno`: The ending line number (1-indexed).
+    *   `end_col_offset`: The ending column offset.
+    *   `original_text`: The original source text.
+    *   `macro_name`: The name of the macro that generated this code (optional).
+
+### 1.17. `MacroContext` (Class)
+*   **Source**: `py_ast_templates/debug.py`
+*   **Functionality**: The context object available to macros as `__macro_context__`, providing access to source information and control over the expansion process.
+*   **API**:
+    ```python
+    class MacroContext:
+        def __init__(self, original_location: "SourceLocation", macro_args: Dict[str, Any], source_code: str):
+            # ... implementation ...
+        
+        def get_original_source_lines(self) -> List[str]:
+            # ... implementation ...
+        
+        def get_original_source_text(self, start_line: int, end_line: int = None) -> str:
+            # ... implementation ...
+        
+        def create_source_reference(self, node: ast.AST, macro_name: str = None) -> "SourceReference":
+            # ... implementation ...
+        
+        @contextmanager
+        def preserve_line_numbers(self):
+            # ... implementation ...
+        
+        @contextmanager
+        def offset_line_numbers(self, start: int):
+            # ... implementation ...
+    ```
+    *   `original_location`: Location where the macro was called.
+    *   `get_original_source_lines()`: Returns original source code as lines.
+    *   `get_original_source_text(start_line, end_line)`: Returns source text for a line range.
+    *   `create_source_reference(node, macro_name)`: Creates a source reference for an AST node.
+    *   `preserve_line_numbers()`: Context manager to preserve line numbers.
+    *   `offset_line_numbers(start)`: Context manager to offset line numbers.
+
+### 1.18. `MacroDebugAdapter` (Class)
+*   **Source**: `py_ast_templates/debug.py`
+*   **Functionality**: Provides a high-level API for debuggers to access macro expansion information.
+*   **API**:
+    ```python
+    class MacroDebugAdapter:
+        def __init__(self, debug_info: "MacroDebugInfo"):
+            # ... implementation ...
+        
+        def get_original_location(self, expanded_file: str, line: int) -> "Optional[SourceLocation]":
+            # ... implementation ...
+        
+        def get_macro_trace(self, location: "SourceLocation") -> "List[MacroExpansion]":
+            # ... implementation ...
+        
+        def get_macro_expansion_at_line(self, filename: str, line: int) -> "Optional[MacroExpansion]":
+            # ... implementation ...
+        
+        def get_all_expansions_for_macro(self, macro_name: str) -> "List[MacroExpansion]":
+            # ... implementation ...
+        
+        def get_expanded_code_snippet(self, expansion: "MacroExpansion", context_lines: int = 2) -> str:
+            # ... implementation ...
+    ```
+    *   `get_original_location(expanded_file, line)`: Maps expanded code location back to original source.
+    *   `get_macro_trace(location)`: Gets the chain of macros that generated code at a location.
+    *   `get_macro_expansion_at_line(filename, line)`: Gets macro expansion at a specific line.
+    *   `get_all_expansions_for_macro(macro_name)`: Gets all expansions for a macro name.
+    *   `get_expanded_code_snippet(expansion, context_lines)`: Gets code snippet of expanded nodes.
+
+### 1.19. Source-Aware AST Utilities
+*   **Source**: `py_ast_templates/source_aware_ast.py`
+*   **Functionality**: Factory functions for creating AST nodes with attached source references for improved debugging.
+*   **API**:
+    ```python
+    def create_node(node_type, *args, source_ref: Optional[SourceReference] = None, **kwargs):
+        # ... implementation ...
+    
+    def FunctionDef(..., source_ref: Optional[SourceReference] = None, **kwargs):
+        # ... implementation ...
+    
+    def Assign(..., source_ref: Optional[SourceReference] = None, **kwargs):
+        # ... implementation ...
+    
+    # And many more factory functions for common AST node types...
+    
+    def attach_source_reference(node: ast.AST, source_ref: SourceReference) -> ast.AST:
+        # ... implementation ...
+    
+    def get_source_reference(node: ast.AST) -> Optional[SourceReference]:
+        # ... implementation ...
+    
+    def has_source_reference(node: ast.AST) -> bool:
+        # ... implementation ...
+    ```
+    *   These factory functions create AST nodes with attached `SourceReference` objects for debugging.
+    *   `attach_source_reference`: Attaches a source reference to an existing node.
+    *   `get_source_reference`: Gets the attached source reference from a node.
+    *   `has_source_reference`: Checks if a node has a source reference attached.
 
 ## 2. Key Concepts
 

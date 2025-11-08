@@ -4,7 +4,7 @@ This demonstrates how modules can have their own isolated macro environments.
 """
 from py_ast_templates.registry import create_isolated_registry, registry_context, macro_template
 from py_ast_templates.macro_system import MacroExpander
-from py_ast_templates.core import Placeholder
+from py_ast_templates.core import Placeholder, source_preserving_decorator
 from py_ast_templates.quoting import AST_ACCUMULATOR_BLOCK, QUASI_QUOTE_BLOCK
 import ast
 

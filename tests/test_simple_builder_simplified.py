@@ -1,12 +1,13 @@
 import pytest
 import ast
 import textwrap
-from py_ast_templates.core import Placeholder, structure_template
+from py_ast_templates.core import Placeholder, source_preserving_decorator, structure_template
 from py_ast_templates.macro_system import macro_template, macro_template_class, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- Simplified structure templates for different operations ---
 
+@source_preserving_decorator
 @structure_template
 def print_operation_structure(message: str):
     """Structure template for a simple print operation."""
@@ -17,6 +18,7 @@ def print_operation_structure(message: str):
     ))
     return [print_ast]
 
+@source_preserving_decorator
 @structure_template
 def assignment_operation_structure(var_name: str, value):
     """Structure template for variable assignment."""
@@ -77,6 +79,7 @@ class SimpleBuilder:
         
         return nodes
 
+@source_preserving_decorator
 @macro_template
 def build_simple_macro(name: Placeholder[str], initial_value: Placeholder[int] = 0):
     """Simple macro that creates and uses a class-based macro."""

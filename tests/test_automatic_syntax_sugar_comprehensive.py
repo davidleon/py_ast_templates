@@ -1,6 +1,8 @@
 
 import ast
 import textwrap
+
+from py_ast_templates.core import source_preserving_decorator
 """
 Comprehensive test for meta-macro system with automatic syntax sugar.
 
@@ -24,6 +26,7 @@ from py_ast_templates.registry import create_isolated_registry
 
 # --- Standard Structure Templates ---
 
+@source_preserving_decorator
 @structure_template
 def print_template(message: str):
     """Standard structure template for print statements."""
@@ -35,6 +38,7 @@ def print_template(message: str):
     return [print_ast]
 
 
+@source_preserving_decorator
 @structure_template
 def assign_template(var_name: str, value):
     """Standard structure template for assignments."""
@@ -54,6 +58,7 @@ def assign_template(var_name: str, value):
     return [assign_ast]
 
 
+@source_preserving_decorator
 @structure_template
 def return_template(value):
     """Standard structure template for return statements."""
@@ -74,6 +79,7 @@ def return_template(value):
 
 # --- Manual Approach (Traditional Way) ---
 
+@source_preserving_decorator
 @macro_template
 def manual_approach(name: Placeholder[str], value: Placeholder[int]):
     """Manual approach - explicit calls and emission."""

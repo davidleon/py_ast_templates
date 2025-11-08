@@ -2,20 +2,22 @@
 
 This document provides a detailed blueprint of the internal methods within the core classes of the `py_ast_templates` library. It aims to offer a deeper understanding of the implementation details, facilitating maintenance, debugging, and further development.
 
-## 1. File Organization Map
+## 1. File Organization Map and Recommended Imports
 
 ```
 py_ast_templates/
-├── core.py                 # Contains @structure_template, Placeholder, literal_quote
-├── hygiene.py              # Contains UniqueName, gensym, _HygienicSubstituter
-├── macro_system.py         # Contains MacroExpander, quasi_quote_literal (runtime stub)
-├── quoting.py              # Contains AST_ACCUMULATOR_BLOCK, QUASI_QUOTE_BLOCK, quasi_quote_literal (context manager)
-├── registry.py             # Contains TemplateMacroRegistry, @macro_template, @macro_template_class
-├── transformer.py          # Contains TemplateASTTransformer, ContextSplicer
+├── core.py                 # Defines @structure_template, Placeholder, literal_quote
+├── hygiene.py              # Defines UniqueName, gensym, _HygienicSubstituter
+├── macro_system.py         # Defines MacroExpander, quasi_quote_literal (runtime stub)
+├── quoting.py              # Defines AST_ACCUMULATOR_BLOCK, QUASI_QUOTE_BLOCK, quasi_quote_literal (context manager)
+├── registry.py             # Defines TemplateMacroRegistry, @macro_template, @macro_template_class
+├── transformer.py          # Defines TemplateASTTransformer, ContextSplicer
 └── docs/
     ├── core_api_documentation.md
     └── internal_api_blueprint.md (This file)
 ```
+
+**Note on Imports:** While components are defined in specific submodules (e.g., `core.py`, `registry.py`), they are all re-exported at the top level of the `py_ast_templates` package for ease of use. The recommended practice is to import them directly from `py_ast_templates` (e.g., `from py_ast_templates import macro_template, QUASI_QUOTE_BLOCK`).
 
 ## 2. Internal Method Functionality
 
@@ -84,10 +86,10 @@ py_ast_templates/
 *   **Functionality**: Recursively evaluates an AST node (e.g., `ast.Constant`, `ast.Name`, `ast.List`, `ast.Attribute`, `ast.Call`) within a given execution context (`_exec_globals`) to produce its corresponding Python value.
 *   **Purpose**: Used in scenarios where an AST node needs to be resolved to a runtime Python value, such as processing pre-accumulator assignments.
 
-#### `_handle_function_call_arg`, `_handle_list_arg`, `_handle_name_arg`, `_handle_ast_node_arg` (Functions)
+#### `_handle_function_call_arg`, `_handle_list_arg`, `_handle_name_arg`, `_handle_ast_node_arg` (Internal Helper Functions)
 *   **Role**: Internal helper functions for `QUASI_QUOTE_BLOCK`.
-*   **Functionality**: These functions are called by `QUASI_QUOTE_BLOCK` based on the type of `arg_node` it receives. They ensure that the `arg_node` (or its elements, if it's a list) are indeed `ast.AST` objects and then append them to the provided `_accumulator` list.
-*   **Purpose**: To enforce type safety and correctly append AST nodes to the accumulator within `QUASI_QUOTE_BLOCK`.
+*   **Functionality**: These functions are called by `QUASI_QUOTE_BLOCK` based on the type of `arg_node` it receives. They ensure that the `arg_node` (or its elements, if it's a list) are indeed `ast.AST` objects and then append them to the provided `_accumulator` list. With the new string support, `QUASI_QUOTE_BLOCK` can also handle string arguments by parsing them into AST nodes.
+*   **Purpose**: To enforce type safety and correctly append AST nodes to the accumulator within `QUASI_QUOTE_BLOCK`, including the new capability of parsing string literals into AST nodes.
 
 ### 2.5. `py_ast_templates/registry.py`
 
@@ -133,3 +135,86 @@ py_ast_templates/
     *   **Role**: Overrides `ast.NodeTransformer.visit_Call` to finalize hygienic substitutions.
     *   **Functionality**: Detects calls to `__PPTMS_HYGIENIC_SUBSTITUTION__` (inserted by `_HygienicSubstituter`). It then generates a truly unique string for the original name (if not already generated), creates a new `ast.Name` node with this unique string and the correct context (Load, Store, Del), and replaces the placeholder `ast.Call` node with this new `ast.Name` node.
     *   **Purpose**: To complete the hygiene enforcement by replacing temporary placeholder calls with final, globally unique identifiers, preventing name clashes in the generated code.
+
+### 2.7. `py_ast_templates/debug.py`
+
+#### Core Debugging Data Models
+
+*   `SourceLocation` (Data Class)
+    *   **Role**: Represents a location in a source file for debugging purposes.
+    *   **Functionality**: Stores filename, line number, and column offset information.
+    *   **Purpose**: To track where in the source code a particular element originated from.
+
+*   `SourceReference` (Data Class)
+    *   **Role**: Represents a reference to a piece of original source code.
+    *   **Functionality**: Stores detailed location information including start and end positions and the original text content.
+    *   **Purpose**: To maintain accurate source mapping for debugging and error reporting.
+
+*   `MacroExpansion` (Data Class)
+    *   **Role**: Represents a single macro expansion event.
+    *   **Functionality**: Stores information about which macro was expanded, where it was called from, its arguments, and the nodes it generated.
+    *   **Purpose**: To track macro expansion for debugging and analysis.
+
+*   `LineMapping` (Data Class)
+    *   **Role**: Represents the mapping between original and expanded source code locations.
+    *   **Functionality**: Maintains bidirectional mappings between original and generated line numbers.
+    *   **Purpose**: To enable source code navigation between original code and expanded code.
+
+*   `MacroDebugInfo` (Data Class)
+    *   **Role**: Container for all debugging information for a single expansion.
+    *   **Functionality**: Aggregates macro expansions and source mappings.
+    *   **Purpose**: To provide a complete debugging context for a single macro expansion session.
+
+#### `MacroContext` (Class) - Internal Methods
+
+*   `get_original_source_lines(self) -> List[str]`
+    *   **Role**: Provides access to the original source code lines.
+    *   **Functionality**: Returns the source code split into lines.
+    *   **Purpose**: To allow macros to access context about where they were called from.
+
+*   `get_original_source_text(self, start_line: int, end_line: int = None) -> str`
+    *   **Role**: Gets source text for a specific line range.
+    *   **Functionality**: Returns the text of specified line(s) from the original source.
+    *   **Purpose**: To provide detailed source context for macro debugging.
+
+*   `create_source_reference(self, node: ast.AST, macro_name: str = None) -> "SourceReference"`
+    *   **Role**: Creates a source reference for an AST node.
+    *   **Functionality**: Generates a `SourceReference` object based on the current macro context.
+    *   **Purpose**: To attach accurate source mapping information to generated AST nodes.
+
+*   `preserve_line_numbers(self)` / `offset_line_numbers(self, start: int)` (Context Managers)
+    *   **Role**: Control line number behavior in generated code.
+    *   **Functionality**: Provides context managers to preserve or adjust line numbers in generated code.
+    *   **Purpose**: To maintain accurate line number mapping for debugging purposes.
+
+#### `MacroDebugAdapter` (Class) - Internal Methods
+
+*   `_build_mappings(self)`
+    *   **Role**: Pre-builds mappings for efficient lookups.
+    *   **Functionality**: Creates internal lookup structures from the debug information.
+    *   **Purpose**: To enable fast location and trace lookups during debugging.
+
+*   `get_original_location(self, expanded_file: str, line: int) -> "Optional[SourceLocation]"`
+    *   **Role**: Maps expanded code location back to original source.
+    *   **Functionality**: Finds the original source location corresponding to a generated line.
+    *   **Purpose**: To enable IDEs and debuggers to navigate from generated code to source code.
+
+*   `get_macro_trace(self, location: "SourceLocation") -> "List[MacroExpansion]"`
+    *   **Role**: Gets the chain of macros that generated code at a location.
+    *   **Functionality**: Traces which macros contributed to code generation at a specific location.
+    *   **Purpose**: To provide macro expansion history for debugging.
+
+*   `get_macro_expansion_at_line(self, filename: str, line: int) -> "Optional[MacroExpansion]"`
+    *   **Role**: Gets the macro expansion that generated code at a specific location.
+    *   **Functionality**: Finds macro expansion associated with a specific source location.
+    *   **Purpose**: To retrieve specific debug information for a given location.
+
+*   `get_all_expansions_for_macro(self, macro_name: str) -> "List[MacroExpansion]"`
+    *   **Role**: Gets all expansions for a specific macro name.
+    *   **Functionality**: Retrieves all expansion records for a given macro.
+    *   **Purpose**: To analyze all uses of a specific macro in the current expansion.
+
+*   `get_expanded_code_snippet(self, expansion: "MacroExpansion", context_lines: int = 2) -> str`
+    *   **Role**: Gets a code snippet of the expanded nodes.
+    *   **Functionality**: Generates a string representation of the nodes generated by a macro expansion.
+    *   **Purpose**: To display the actual generated code for debugging purposes.

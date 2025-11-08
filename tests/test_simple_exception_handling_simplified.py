@@ -7,12 +7,13 @@ import os
 # Add the parent directory to sys.path to import py_ast_templates
 
 
-from py_ast_templates.core import Placeholder, structure_template
+from py_ast_templates.core import Placeholder, source_preserving_decorator, structure_template
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.quoting import quasi_quote_literal
 from py_ast_templates.registry import create_isolated_registry
 
 # --- Simplified Macro Definition using new API ---
+@source_preserving_decorator
 @structure_template
 def exception_handler_structure(handler_choice: str):
     """Structure template that creates exception handler body based on choice."""
@@ -44,6 +45,7 @@ def exception_handler_structure(handler_choice: str):
     # Emit the handler body
     return handler_body
 
+@source_preserving_decorator
 @macro_template
 def simple_try_catch(user_code_str: Placeholder[str], handler_choice: Placeholder[str]):
     """Simplified macro that creates a try-catch block with dynamic handler."""

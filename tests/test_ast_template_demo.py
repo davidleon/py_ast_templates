@@ -1,20 +1,23 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template, ast_template
+from py_ast_templates.core import Placeholder, structure_template, ast_template, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- Demonstration of ast_template functionality ---
 
+@source_preserving_decorator
 @ast_template
 def simple_print_ast_template(message):
     print(message)
 
+@source_preserving_decorator
 @ast_template
 def simple_assignment_ast_template():
     result = 20  # Fixed assignment
 
+@source_preserving_decorator
 @structure_template
 def simple_print_structure(message: str):
     """Structure template that creates a simple print statement using ast_template."""
@@ -22,7 +25,8 @@ def simple_print_structure(message: str):
     ast_nodes = simple_print_ast_template.apply(message=message)
     return ast_nodes
 
-@structure_template  
+@source_preserving_decorator
+@structure_template
 def simple_assignment_structure(var_name: str, value):
     """Structure template that creates a simple assignment using manual AST for dynamic names."""
     # For dynamic variable names, we still need manual AST construction
@@ -36,6 +40,7 @@ def simple_assignment_structure(var_name: str, value):
     ]
     return assign_ast
 
+@source_preserving_decorator
 @structure_template
 def fixed_assignment_structure():
     """Structure template that creates a fixed assignment using ast_template."""
@@ -43,6 +48,7 @@ def fixed_assignment_structure():
     ast_nodes = simple_assignment_ast_template.apply()
     return ast_nodes
 
+@source_preserving_decorator
 @macro_template
 def demo_ast_template_builder(name: Placeholder[str], initial_value: Placeholder[int] = 0):
     """New style macro that demonstrates ast_template functionality."""
@@ -59,6 +65,7 @@ def demo_ast_template_builder(name: Placeholder[str], initial_value: Placeholder
         final_nodes = simple_print_structure(f"Final result: {initial_value * 2}")
         QUASI_QUOTE_BLOCK(final_nodes)
 
+@source_preserving_decorator
 @macro_template
 def demo_ast_template_fixed_builder(name: Placeholder[str], initial_value: Placeholder[int] = 0):
     """New style macro that demonstrates ast_template functionality for fixed assignments."""

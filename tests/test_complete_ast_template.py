@@ -1,20 +1,23 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template, ast_template
+from py_ast_templates.core import Placeholder, structure_template, ast_template, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- AST templates with full gensym support ---
 
+@source_preserving_decorator
 @ast_template
 def print_template(message):
     print(message)
 
+@source_preserving_decorator
 @ast_template
 def assignment_template(var_name, value):
     var_name = value
 
+@source_preserving_decorator
 @ast_template
 def conditional_template(condition, true_value, false_value):
     if condition:
@@ -23,6 +26,7 @@ def conditional_template(condition, true_value, false_value):
         result = false_value
     return result
 
+@source_preserving_decorator
 @ast_template
 def function_template(body_value):
     def process_value(input_val):
@@ -31,21 +35,25 @@ def function_template(body_value):
 
 # --- Structure templates using gensym ---
 
+@source_preserving_decorator
 @structure_template
 def print_structure(message):
     """Structure template for print statements."""
     return print_template(message)
 
+@source_preserving_decorator
 @structure_template
 def assignment_structure(var_name, value):
     """Structure template for assignments using gensym."""
     return assignment_template(var_name, value)
 
+@source_preserving_decorator
 @structure_template
 def conditional_structure(condition, true_value, false_value):
     """Structure template for conditionals using gensym."""
     return conditional_template(condition, true_value, false_value)
 
+@source_preserving_decorator
 @structure_template
 def function_structure(body_value):
     """Structure template for function definitions using gensym."""
@@ -53,6 +61,7 @@ def function_structure(body_value):
 
 # --- Macro template demonstrating complete elimination of manual AST construction ---
 
+@source_preserving_decorator
 @macro_template
 def complete_builder(name: Placeholder[str], threshold: Placeholder[int] = 5):
     """Macro that demonstrates complete elimination of manual AST construction."""

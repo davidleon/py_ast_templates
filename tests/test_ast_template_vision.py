@@ -1,17 +1,19 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template, ast_template
+from py_ast_templates.core import Placeholder, source_preserving_decorator, structure_template, ast_template, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- Implementation exactly as envisioned ---
 
 # 新的装饰器概念
+@source_preserving_decorator
 @ast_template
 def simple_print_template(message: str):
     print(message)  # 这会被捕获为AST，不执行
 
+@source_preserving_decorator
 @ast_template
 def simple_assignment_template(var_name: str, value):
     # 注意：对于动态变量名，我们仍然需要特殊处理
@@ -19,11 +21,13 @@ def simple_assignment_template(var_name: str, value):
     __VAR_NAME__ = value  # 这会被捕获为AST模式
 
 # 在结构模板中使用
+@source_preserving_decorator
 @structure_template
 def simple_print_structure(message: str):
     # 直接调用模板，就像你设想的那样
     return simple_print_template(message)
 
+@source_preserving_decorator
 @structure_template
 def simple_assignment_structure(var_name: str, value):
     # 对于动态变量名，我们需要手动处理
@@ -39,16 +43,19 @@ def simple_assignment_structure(var_name: str, value):
     return assign_ast
 
 # 更高级的用法示例
+@source_preserving_decorator
 @ast_template
 def function_template():
     def process(data):
         result = data * 2
         return result
 
+@source_preserving_decorator
 @structure_template
 def function_structure():
     return function_template()
 
+@source_preserving_decorator
 @macro_template
 def vision_builder(name: Placeholder[str], initial_value: Placeholder[int] = 0):
     """宏模板，展示完全符合你设想的使用方式。"""

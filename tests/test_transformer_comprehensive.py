@@ -3,13 +3,14 @@ Comprehensive tests for the transformer module to improve coverage to over 90%.
 """
 import ast
 from py_ast_templates.transformer import ContextSplicer, TemplateASTTransformer
-from py_ast_templates.core import Placeholder
+from py_ast_templates.core import Placeholder, source_preserving_decorator
 from py_ast_templates.registry import template_registry, macro_template
 from py_ast_templates.hygiene import gensym
 from py_ast_templates.quoting import AST_ACCUMULATOR_BLOCK
 
 
 # Define a test template for the transformer tests
+@source_preserving_decorator
 @macro_template
 def _test_template(value: Placeholder[str]):
     with AST_ACCUMULATOR_BLOCK():

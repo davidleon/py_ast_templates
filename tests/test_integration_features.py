@@ -1,6 +1,9 @@
 """
 Integration test showing both features working together
 """
+"""
+Integration test showing both features working together
+"""
 import ast
 import pytest
 from py_ast_templates.easy_ast import easy_ast_template

@@ -7,10 +7,12 @@ import os
 # Add the parent directory to sys.path to import py_ast_templates
 
 
+from py_ast_templates.core import source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, UniqueName, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- Simple Macro Definition ---
+@source_preserving_decorator
 @macro_template
 def simple_try_catch(body_ast, handler_choice_ast):
     # 1. Generate the hygienic exception variable

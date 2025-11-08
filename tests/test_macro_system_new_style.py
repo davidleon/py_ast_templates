@@ -1,12 +1,13 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template
+from py_ast_templates.core import Placeholder, source_preserving_decorator, structure_template
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- New Style Implementation using new API ---
 
+@source_preserving_decorator
 @structure_template
 def exception_handler_body_structure():
     """Structure template for exception handler body."""
@@ -28,6 +29,7 @@ def exception_handler_body_structure():
     QUASI_QUOTE_BLOCK(handler_body)
 
 
+@source_preserving_decorator
 @macro_template
 def safe_execute(user_code_str: Placeholder[str]):
     """New style macro for hygienic exception handling."""

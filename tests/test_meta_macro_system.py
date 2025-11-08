@@ -7,11 +7,13 @@ from py_ast_templates import (
     Placeholder, macro_template, MacroExpander, QUASI_QUOTE_BLOCK, 
     AST_ACCUMULATOR_BLOCK, structure_template
 )
+from py_ast_templates.core import source_preserving_decorator
 from py_ast_templates.registry import create_isolated_registry
 
 
 # --- Simple Structure Template to Generate Print AST ---
 
+@source_preserving_decorator
 @structure_template
 def print_template(message: str):
     """Simple structure template to generate print AST."""

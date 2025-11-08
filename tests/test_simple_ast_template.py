@@ -1,12 +1,13 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template, ast_template
+from py_ast_templates.core import Placeholder, structure_template, ast_template, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.registry import create_isolated_registry
 
 # --- Simple ast_template examples ---
 
+@source_preserving_decorator
 @ast_template
 def simple_function_template():
     def calculate(x, y):
@@ -17,6 +18,7 @@ def simple_function_template():
             print(f"Non-positive result: {result}")
         return result
 
+@source_preserving_decorator
 @ast_template
 def simple_conditional_template(value):
     if value > 0:
@@ -24,18 +26,21 @@ def simple_conditional_template(value):
     else:
         print(f"Non-positive: {value}")
 
+@source_preserving_decorator
 @structure_template
 def simple_function_structure():
     """Structure template that creates a function using ast_template."""
     ast_nodes = simple_function_template.apply()
     return ast_nodes
 
+@source_preserving_decorator
 @structure_template
 def simple_conditional_structure(value_expr):
     """Structure template that creates a conditional using ast_template."""
     ast_nodes = simple_conditional_template.apply(value=value_expr)
     return ast_nodes
 
+@source_preserving_decorator
 @macro_template
 def simple_ast_template_builder(name: Placeholder[str]):
     """Simple macro demonstrating basic ast_template usage."""

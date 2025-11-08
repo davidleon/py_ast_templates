@@ -1,7 +1,7 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder
+from py_ast_templates.core import Placeholder, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander
 from py_ast_templates.registry import create_isolated_registry, registry_context
 

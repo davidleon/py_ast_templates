@@ -1,16 +1,18 @@
 import ast
 import textwrap
 import pytest
-from py_ast_templates.core import Placeholder, structure_template, ast_template
+from py_ast_templates.core import Placeholder, source_preserving_decorator, structure_template, ast_template, source_preserving_decorator
 from py_ast_templates.macro_system import macro_template, MacroExpander, gensym, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
 from py_ast_templates.quoting import quasi_quote_literal
 from py_ast_templates.registry import create_isolated_registry
 
 # --- New Style Implementation using new API with minimal AST manipulation ---
+@source_preserving_decorator
 @ast_template
 def simple_print_structure_ast(message: str):
     print(message)
 
+@source_preserving_decorator
 @structure_template
 def simple_print_structure(message: str):
     """Structure template that creates a simple print statement."""
@@ -18,10 +20,12 @@ def simple_print_structure(message: str):
     ast_nodes = simple_print_structure_ast.apply(message=message)
     return ast_nodes
 
+@source_preserving_decorator
 @ast_template
 def simple_assignment(var_name:str, value):
     var_name = value
 
+@source_preserving_decorator
 @structure_template
 def simple_assignment_structure(var_name: str, value):
     """Structure template that creates a simple assignment."""
@@ -38,6 +42,7 @@ def simple_assignment_structure(var_name: str, value):
     # Return the assignment AST node (structure templates return AST nodes)
     return assign_ast
 
+@source_preserving_decorator
 @macro_template
 def simple_builder(name: Placeholder[str], initial_value: Placeholder[int] = 0):
     """New style macro that demonstrates minimal AST manipulation."""

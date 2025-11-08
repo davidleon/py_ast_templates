@@ -150,8 +150,19 @@ def easy_ast_template(func: Callable) -> EasyASTTemplate:
         source = inspect.getsource(func)
         func_ast_list = ast.parse(textwrap.dedent(source)).body
         func_ast = func_ast_list[0]
+        # Store the original source and function for later reference
+        func_ast._original_source = source
+        func_ast._original_func = func
     except (TypeError, OSError) as e:
-        raise ValueError(f"Cannot get source for {func.__name__}: {e}")
+        # If we can't get the source now, try to use stored source if available
+        if hasattr(func, '_original_source'):
+            source = func._original_source
+            func_ast_list = ast.parse(textwrap.dedent(source)).body
+            func_ast = func_ast_list[0]
+        else:
+            # For easy_ast_template, we really need the source code to capture the function body
+            # If we can't get it, this is a critical error
+            raise ValueError(f"Cannot get source for {func.__name__}: {e}. Source code is required for easy_ast_template.")
 
     if not isinstance(func_ast, (ast.FunctionDef, ast.AsyncFunctionDef)):
         raise ValueError("easy_ast_template can only decorate functions.")

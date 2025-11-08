@@ -15,6 +15,7 @@ class TestCaptureCodeIndependent(unittest.TestCase):
         source_code = """
 from py_ast_templates import macro_template, CAPTURE_CODE
 
+@source_preserving_decorator
 @macro_template
 def test_macro():
     captured_ast = CAPTURE_CODE()
@@ -41,6 +42,7 @@ def test_macro():
         source_code = """
 from py_ast_templates import macro_template, CAPTURE_CODE
 
+@source_preserving_decorator
 @macro_template
 def test_macro():
     with CAPTURE_CODE() as captured_ast:
@@ -66,6 +68,7 @@ def test_macro():
         source_code = """
 from py_ast_templates import macro_template, CAPTURE_CODE, AST_ACCUMULATOR_BLOCK
 
+@source_preserving_decorator
 @macro_template
 def test_macro():
     with AST_ACCUMULATOR_BLOCK() as acc:
