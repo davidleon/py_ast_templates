@@ -8,7 +8,7 @@ if TYPE_CHECKING:
 
 def print_template_error_hint(
     e: Exception,
-    transformer: 'TemplateASTTransformer',
+    transformer_or_debug_info,
     template_file_path: str,
     context_lines: int = 2
 ):
@@ -20,12 +20,25 @@ def print_template_error_hint(
 
     Args:
         e: The exception that was caught.
-        transformer: The TemplateASTTransformer instance used for code generation.
+        transformer_or_debug_info: Either a TemplateASTTransformer instance with source_map,
+                                   or a MacroDebugInfo/MacroExpander object for debugging.
         template_file_path: The absolute path to the template file.
         context_lines: Number of lines of context to show around the error line.
     """
     print(f"\n--- Error in Generated Code ---\nError Type: {type(e).__name__}\nError Message: {e}")
     print("\nFull Traceback:\n", traceback.format_exc())
+
+    # Handle different types of debug info
+    source_map = None
+    if hasattr(transformer_or_debug_info, 'source_map'):
+        # Both TemplateASTTransformer and MacroExpander have source_map
+        source_map = transformer_or_debug_info.source_map
+    else:
+        # MacroDebugInfo object directly - cannot extract source map
+        print(f"\n--- Debug Info ---")
+        print(f"MacroDebugInfo detected. Detailed source mapping not available.")
+        print(f"Error occurred during execution of macro-generated code.")
+        return
 
     generated_error_line = None
     tb_list = traceback.extract_tb(e.__traceback__)
@@ -39,7 +52,7 @@ def print_template_error_hint(
         print(f"\nIdentified error in generated code at line: {generated_error_line}")
 
         source_map_entry = None
-        for entry in transformer.source_map._entries:
+        for entry in source_map._entries:
             if entry.generated_line == generated_error_line:
                 source_map_entry = entry
                 break

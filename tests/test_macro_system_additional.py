@@ -203,7 +203,7 @@ def test_macro_with_invalid_pre_accumulator():
     with pytest.raises(RuntimeError) as excinfo:
         expander.expand_macros(source_code)
     
-    assert "Error evaluating pre-accumulator assignment" in str(excinfo.value)
+    assert "Error executing pre-accumulator logic" in str(excinfo.value)
 
 # Test _replace_placeholders_in_ast with special names
 def test_replace_placeholders_with_special_names():

@@ -4,55 +4,30 @@ Enhanced CAPTURE_CODE functionality that works in structure templates.
 import ast
 import inspect
 import textwrap
+import sys # Import sys
 from typing import List, Any, Optional
 
 
 class CAPTURE_CODE:
     """
-    Context manager that captures Python code as AST nodes without executing it.
-    
-    This implementation is designed to work with the accumulator system like 
-    quasi_quote_literal, but directly adds captured code to the accumulator 
-    instead of assigning to a variable.
-    
-    When code runs inside with CAPTURE_CODE():, it gets converted to AST nodes 
-    without being executed as Python code. This preserves the exact code structure
-    including all statements, expressions, and control flow. The captured AST nodes
-    are automatically added to the current accumulator (like QUASI_QUOTE_BLOCK does).
-    
-    Usage:
-        # Can work within AST_ACCUMULATOR_BLOCK:
-        with AST_ACCUMULATOR_BLOCK() as acc:
-            with CAPTURE_CODE():
-                x = 10
-                y = x + 5
-                print(y)
-            # The accumulator now contains the AST nodes for the three statements
-        
-        # Or with an implicit accumulator:
-        captured_ast = CAPTURE_CODE()
-        with captured_ast as ast_list:
-            x = 10
-            y = x + 5
-            print(y)
-        # ast_list now contains the captured AST nodes
-        
-        # Enhanced usage in structure templates:
-        with CAPTURE_CODE(auto_capture=True):
-            print(f"Message: {msg}")
-        # Automatically returns captured AST nodes
+    Context manager that marks a block of Python code to be captured as AST nodes
+    by the MacroExpander. The captured AST nodes are then automatically added
+    to the current AST accumulator.
     """
     def __init__(self, auto_capture: bool = False):
-        self.captured_ast = []
         self.auto_capture = auto_capture
+        self.captured_ast = []  # List to store captured AST nodes
+        self._captured_nodes = None # To store captured nodes by MacroExpander
+        self._caller_frame = None # To store caller frame for MacroExpander
 
     def __enter__(self):
-        # This context manager is primarily for AST transformation.
-        # At runtime, it returns the captured AST list
-        return self.captured_ast
+        # Store the caller frame information for the MacroExpander to use
+        self._caller_frame = sys._getframe(1)
+        return self.captured_ast # Return captured_ast for 'with ... as' syntax
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        pass
+        # The actual AST capture and appending to accumulator is handled by MacroExpander
+        return None
 
 
 def capture_code_block(func):

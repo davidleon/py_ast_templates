@@ -153,11 +153,9 @@ def transform_auto_emit_structure_calls(macro_ast: ast.AST, macro_metadata: Dict
     
     This enables the automatic syntax sugar for structure templates.
     """
-    # Only apply if auto_transform is enabled or if we're always applying it
-    # For now, let's make it always apply for structure template calls in accumulator blocks
-    # auto_transform = macro_metadata.get('auto_transform', False)
-    # if not auto_transform:
-    #     return macro_ast
+    auto_transform = macro_metadata.get('auto_transform', False) # Get the auto_transform flag
+    if not auto_transform:
+        return macro_ast # If auto_transform is not True, don't apply this meta-macro
     
     # Get the registry from metadata
     registry = macro_metadata.get('_current_registry', None)
@@ -255,10 +253,8 @@ def transform_auto_emit_structure_calls(macro_ast: ast.AST, macro_metadata: Dict
             try:
                 template_info = self.registry.get_template(func_name)
                 # Check if it's a structure template (has _is_structure_template_wrapper attribute)
-                if 'func' in template_info:
-                    func = template_info['func']
-                    return getattr(func, '_is_structure_template_wrapper', False)
-                return False
+                is_structure = getattr(template_info.get('func'), '_is_structure_template_wrapper', False)
+                return is_structure
             except ValueError:
                 # Template not found in registry
                 return False

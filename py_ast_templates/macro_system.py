@@ -1,7 +1,7 @@
 import ast
 import copy
 import textwrap
-from .core import Placeholder, _pptms_qqb_internal_call
+from .core import Placeholder, _pptms_qqb_internal_call, ast_template, structure_template
 from .transformer import ContextSplicer
 
 from ast import unparse
@@ -24,11 +24,28 @@ from .quoting import (
 # Import quasi_quote utilities
 from .quasi_quote_utils import handle_quasi_quote_literal
 
-# Import extension macro systems
-from .extension_macro import ExtensionMacroTransformer, extension_macro_registry
-from .generic_extension_macro import GenericExtensionMacroTransformer, generic_extension_registry
+from .meta import MetaMacroTransformer, meta_macro_registry # Add this import
 
 # --- Macro Processing Logic ---
+
+class QuasiQuoteBlockLineInjector(ast.NodeTransformer):
+    """
+    Injects the source line number into QUASI_QUOTE_BLOCK calls.
+    This allows QUASI_QUOTE_BLOCK to tag generated nodes with their origin line.
+    """
+    def visit_Call(self, node):
+        # Check if it's a call to QUASI_QUOTE_BLOCK
+        if isinstance(node.func, ast.Name) and node.func.id == 'QUASI_QUOTE_BLOCK':
+            # Create the keyword argument _source_line=node.lineno
+            # node.lineno is expected to be the correct absolute line number
+            # because this transformer is run after line number adjustment.
+            if hasattr(node, 'lineno'):
+                keyword = ast.keyword(
+                    arg='_source_line',
+                    value=ast.Constant(value=node.lineno)
+                )
+                node.keywords.append(keyword)
+        return self.generic_visit(node)
 
 class MacroExpander(ast.NodeTransformer):
     """
@@ -56,10 +73,38 @@ class MacroExpander(ast.NodeTransformer):
 
         self.current_macro_accumulator = [] # Initialize accumulator here
         
+        self.debug_info = MacroDebugInfo()
+        
         # Initialize extension macro transformers
+        # Moved imports here to potentially resolve circular dependency
+        from .extension_macro import ExtensionMacroTransformer, extension_macro_registry
+        from .generic_extension_macro import GenericExtensionMacroTransformer, generic_extension_registry
         self.extension_macro_transformer = ExtensionMacroTransformer(extension_macro_registry)
         self.generic_extension_transformer = GenericExtensionMacroTransformer(generic_extension_registry)
-        self.debug_info = MacroDebugInfo()
+        
+        # Initialize MetaMacroTransformer
+        from .meta import MetaMacroTransformer, meta_macro_registry # Ensure this is imported here too
+        self.meta_macro_transformer = MetaMacroTransformer(meta_macro_registry) # NEW LINE
+
+    @property
+    def source_map(self):
+        """Create a SourceMap from macro_call_locations for debugging purposes."""
+        from .source_map import SourceMap, SourceMapEntry
+        
+        # Convert macro_call_locations to SourceMapEntry objects
+        entries = []
+        for generated_line, original_filepath, original_line, macro_name in self.macro_call_locations:
+            entry = SourceMapEntry(
+                template_name=macro_name,
+                template_line=original_line,
+                generated_line=generated_line
+            )
+            entries.append(entry)
+        
+        # Create and return a SourceMap with the entries
+        source_map = SourceMap()
+        source_map._entries = entries
+        return source_map
 
     @classmethod
     def create_with_timeout(cls, timeout: Optional[float] = 30.0, **kwargs) -> 'MacroExpander':
@@ -73,6 +118,63 @@ class MacroExpander(ast.NodeTransformer):
         expander = cls(**kwargs)
         expander.default_timeout = timeout
         return expander
+
+    def _record_source_map_for_expansion(self, expanded_nodes: List[ast.AST], macro_name: str, fallback_line: int):
+        """
+        Record source map entries for expanded nodes.
+        For nodes from quasi_quote_literal, use their preserved line numbers.
+        For other nodes, use the fallback line (usually the macro call line).
+        
+        Args:
+            expanded_nodes: List of AST nodes that were expanded
+            macro_name: Name of the macro that generated these nodes
+            fallback_line: Line number to use if no preserved line info (usually macro call line)
+        """
+        starting_generated_lineno = self.current_generated_lineno
+        
+        # For each top-level expanded node, check if it has line number information
+        for i, node in enumerate(expanded_nodes):
+            generated_line = starting_generated_lineno + i
+            
+            # Try to get the most specific line number for this node
+            template_line = getattr(node, '_template_source_line', None)
+            if template_line is None:
+                if hasattr(node, 'lineno') and node.lineno is not None:
+                    template_line = node.lineno
+                else:
+                    template_line = fallback_line
+            
+            # Create an entry for this generated line
+            self.macro_call_locations.append((
+                generated_line,
+                self.filepath,
+                template_line,
+                macro_name
+            ))
+            
+            # If this is a function definition, also map its body lines
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # The function definition itself is on generated_line
+                # The body statements follow
+                body_gen_offset = 1  # Offset from the function definition line
+                for body_stmt in node.body:
+                    stmt_template_line = getattr(body_stmt, '_template_source_line', None)
+                    if stmt_template_line is None:
+                        if hasattr(body_stmt, 'lineno') and body_stmt.lineno is not None:
+                            stmt_template_line = body_stmt.lineno
+                        else:
+                            stmt_template_line = fallback_line
+                    
+                    self.macro_call_locations.append((
+                        generated_line + body_gen_offset,
+                        self.filepath,
+                        stmt_template_line,
+                        macro_name
+                    ))
+                    body_gen_offset += 1
+        
+        # Update the current generated line counter
+        self.current_generated_lineno += len(expanded_nodes)
 
     def _prepare_execution_environment(self, macro_func: Callable, user_args: Dict[str, Any], macro_def_lineno: int = 0) -> Dict[str, Any]:
         # Use effective contexts if they were passed to expand_macros
@@ -105,7 +207,10 @@ class MacroExpander(ast.NodeTransformer):
             'quasi_quote_literal': quasi_quote_literal, # Make quasi_quote_literal available in macro execution environment
             'ManipulableASTNodes': ManipulableASTNodes, # Add ManipulableASTNodes for enhanced API
             'enhance': lambda nodes: ManipulableASTNodes(nodes), # Add enhance utility function
-            'apply_line_number_preservation': lambda node, info, offset=0: node  # Placeholder for line preservation
+            'apply_line_number_preservation': lambda node, info, offset=0: node,  # Placeholder for line preservation
+            # Inject ast_template and structure_template so they are available in macro scope
+            'ast_template': ast_template,
+            'structure_template': structure_template,
         })
         
         # Add user arguments (highest precedence)
@@ -167,7 +272,7 @@ class MacroExpander(ast.NodeTransformer):
         self._current_macro_exec_globals = exec_globals
         
         # Inject QUASI_QUOTE_BLOCK and its internal helpers into exec_globals
-        exec_globals['QUASI_QUOTE_BLOCK'] = lambda arg_node: QUASI_QUOTE_BLOCK(arg_node, self.current_macro_accumulator, exec_globals)
+        exec_globals['QUASI_QUOTE_BLOCK'] = lambda arg_node, _source_line=None: QUASI_QUOTE_BLOCK(arg_node, self.current_macro_accumulator, exec_globals, _source_line=_source_line)
         # Make the accumulator available as 'acc' for use in CAPTURE_CODE transformations
         exec_globals['acc'] = self.current_macro_accumulator
         exec_globals['_pptms_qqb_internal_call'] = _pptms_qqb_internal_call  # Make internal call available
@@ -268,45 +373,125 @@ class MacroExpander(ast.NodeTransformer):
         return accumulator_block_body
             
     def _process_pre_accumulator_assignments(self, macro_func_def: ast.FunctionDef, accumulator_block_body: List[ast.AST], exec_globals: Dict[str, Any], macro_name: str):
-        pre_accumulator_vars = {}
-        
         # Find the actual ast.With node that contains the AST_ACCUMULATOR_BLOCK
         accumulator_with_node = None
         for node in macro_func_def.body:
             if isinstance(node, ast.With):
                 for item in node.items:
                     if (isinstance(item.context_expr, ast.Name) and item.context_expr.id == 'AST_ACCUMULATOR_BLOCK') or \
-                       (isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name) and item.context_expr.func.id == 'AST_ACCUMULATOR_BLOCK' and len(item.context_expr.args) == 0):
+                       (isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name) and item.context_expr.func.id == 'AST_ACCUMULATOR_BLOCK'):
                         accumulator_with_node = node
                         break
                 if accumulator_with_node:
                     break
 
-        # Iterate and process assignments until the accumulator_with_node is reached
+        # Collect all statements before the accumulator block
+        pre_accumulator_stmts = []
         for node in macro_func_def.body:
             if node is accumulator_with_node:
                 break
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        pre_accumulator_vars[target.id] = node.value
+            pre_accumulator_stmts.append(node)
         
-        for var_name, var_value in pre_accumulator_vars.items():
+        if pre_accumulator_stmts:
             try:
-                # First try with _evaluate_ast_node (the original method)
-                evaluated_value = _evaluate_ast_node(var_value, exec_globals)
-                # If _evaluate_ast_node just returned the node unchanged, it means it couldn't evaluate it
-                # In that case, try _safe_eval for complex expressions
-                if evaluated_value is var_value:
-                    # _evaluate_ast_node couldn't handle this node type, try _safe_eval
-                    evaluated_value = self._safe_eval(var_value, exec_globals)
+                # Transform decorators for nested templates to inject source code
+                # This is necessary because inspect.getsource fails for dynamically executed code
+                class DecoratorTransformer(ast.NodeTransformer):
+                    def visit_FunctionDef(self, node):
+                        # Check for ast_template or structure_template decorators
+                        new_decorators = []
+                        template_decorator = None
+                        
+                        for decorator in node.decorator_list:
+                            is_template = False
+                            if isinstance(decorator, ast.Name) and decorator.id in ('ast_template', 'structure_template'):
+                                is_template = True
+                                template_decorator = decorator
+                            elif isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Name) and decorator.func.id in ('ast_template', 'structure_template'):
+                                is_template = True
+                                template_decorator = decorator
+                            
+                            if not is_template:
+                                new_decorators.append(decorator)
+                        
+                        if template_decorator:
+                            # Remove the template decorator from the list
+                            node.decorator_list = new_decorators
+                            
+                            # Get the source code of the function
+                            try:
+                                source_code = ast.unparse(node)
+                            except Exception:
+                                # Fallback if unparse fails (shouldn't happen on modern Python)
+                                source_code = ""
+                            
+                            # Create assignment: func._original_source = "..."
+                            source_assign = ast.Assign(
+                                targets=[ast.Attribute(
+                                    value=ast.Name(id=node.name, ctx=ast.Load()),
+                                    attr='_original_source',
+                                    ctx=ast.Store()
+                                )],
+                                value=ast.Constant(value=source_code)
+                            )
+                            ast.copy_location(source_assign, node)
+                            
+                            # Create assignment: func = decorator(func)
+                            decorator_call = ast.Call(
+                                func=template_decorator.func if isinstance(template_decorator, ast.Call) else template_decorator,
+                                args=[ast.Name(id=node.name, ctx=ast.Load())] + (template_decorator.args if isinstance(template_decorator, ast.Call) else []),
+                                keywords=template_decorator.keywords if isinstance(template_decorator, ast.Call) else []
+                            )
+                            
+                            decorate_assign = ast.Assign(
+                                targets=[ast.Name(id=node.name, ctx=ast.Store())],
+                                value=decorator_call
+                            )
+                            ast.copy_location(decorate_assign, node)
+                            
+                            # Return the function def followed by the assignments
+                            # We return a list, so we need to be in a context that handles lists (like Module body)
+                            # But visit methods usually return a single node or None.
+                            # NodeTransformer.visit handles lists if the parent field is a list.
+                            return [node, source_assign, decorate_assign]
+                        
+                        return self.generic_visit(node)
+
+                # Apply the transformation
+                transformer = DecoratorTransformer()
+                transformed_stmts = []
+                for stmt in pre_accumulator_stmts:
+                    result = transformer.visit(stmt)
+                    if isinstance(result, list):
+                        transformed_stmts.extend(result)
+                    elif result is not None:
+                        transformed_stmts.append(result)
                 
-                exec_globals[var_name] = evaluated_value
-                # If the evaluated value is a UniqueName, also store it by its ID for hygiene
-                if isinstance(evaluated_value, UniqueName):
-                    exec_globals[evaluated_value.id] = evaluated_value
+                # Compile and execute the pre-accumulator statements
+                pre_acc_module = ast.Module(body=transformed_stmts, type_ignores=[])
+                ast.fix_missing_locations(pre_acc_module)
+                self._sanitize_locations(pre_acc_module)
+                
+                compiled_pre_acc = compile(pre_acc_module, f'<macro_{macro_name}_pre_acc>', 'exec')
+                exec(compiled_pre_acc, exec_globals)
             except Exception as e:
-                raise RuntimeError(f"Error evaluating pre-accumulator assignment for '{var_name}' in macro '{macro_name}': {e}") from e
+                raise RuntimeError(f"Error executing pre-accumulator logic for '{macro_name}': {e}") from e
+        
+    def _sanitize_locations(self, node: ast.AST):
+        """
+        Ensure that all nodes have valid line numbers and end line numbers.
+        This fixes issues where end_lineno < lineno, which causes compile() to fail.
+        """
+        for child in ast.walk(node):
+            if hasattr(child, 'lineno') and hasattr(child, 'end_lineno'):
+                if child.end_lineno is not None and child.lineno is not None:
+                    if child.end_lineno < child.lineno:
+                        child.end_lineno = child.lineno
+            
+            if hasattr(child, 'col_offset') and hasattr(child, 'end_col_offset'):
+                if child.end_col_offset is not None and child.col_offset is not None:
+                    if child.lineno == child.end_lineno and child.end_col_offset < child.col_offset:
+                        child.end_col_offset = child.col_offset
         
     def _execute_accumulator_block(self, accumulator_block_body: List[ast.AST], exec_globals: Dict[str, Any], macro_name: str):
         try:
@@ -364,6 +549,18 @@ class MacroExpander(ast.NodeTransformer):
         # Get the macro definition line number from the registry
         macro_def_lineno = macro_info.get('absolute_def_lineno', 0)
         
+        # Create a copy of the function definition to avoid modifying the registry's cached AST
+        # and to adjust line numbers to match the original source file.
+        # This ensures that quasi_quote_literal captures AST nodes with correct absolute line numbers.
+        macro_func_def = copy.deepcopy(macro_func_def)
+        if macro_def_lineno > 1:
+            ast.increment_lineno(macro_func_def, macro_def_lineno - 1)
+            
+        # Inject source line numbers into QUASI_QUOTE_BLOCK calls
+        # This enables accurate source mapping for string-based QUASI_QUOTE_BLOCK
+        injector = QuasiQuoteBlockLineInjector()
+        macro_func_def = injector.visit(macro_func_def)
+        
         # Use the accumulated execution environment from expand_macros
         # This ensures state is preserved between macro calls within the same expansion
         exec_globals = self._prepare_execution_environment(macro_func, user_args, macro_def_lineno)
@@ -380,6 +577,20 @@ class MacroExpander(ast.NodeTransformer):
         
         # Fix missing locations after extension macro transformation
         ast.fix_missing_locations(temp_macro_module_ast)
+        
+        # Apply Meta-macro transformations (e.g., auto_transform)
+        # Pass macro_info so meta-macros can check auto_transform flag
+        # Apply Meta-macro transformations (e.g., auto_transform)
+        # Pass macro_info so meta-macros can check auto_transform flag
+        macro_info = self.macro_registry.get_template(registered_macro_name) # Get macro_info here
+        
+        # Add the current macro registry to macro_info for meta-macros to use
+        macro_info['_current_registry'] = self.macro_registry # NEW LINE
+        
+        temp_macro_module_ast = self.meta_macro_transformer.transform_macro_ast(
+            temp_macro_module_ast,
+            macro_metadata=macro_info
+        ) # NEW BLOCK
         
         # Apply MacroExpander's own visit method to transform the macro's AST
         # This will handle quasi_quote_literal and replace it with an assignment
@@ -421,6 +632,7 @@ class MacroExpander(ast.NodeTransformer):
         # --- New for Source Map ---
         self.macro_call_locations = [] # Reset for each expansion
         self.current_generated_lineno = 1 # Reset for each expansion
+        self._in_top_level_module = False # Track if we're in top-level expansion
         # --- End New for Source Map ---
 
         # The dictionary that will be mutated by macro execution
@@ -722,8 +934,13 @@ class MacroExpander(ast.NodeTransformer):
         return args, kwargs
 
     def visit_Module(self, node: ast.Module) -> ast.Module:
+        # Check if this is the top-level module visit
+        is_top_level = not self._in_top_level_module
+        if is_top_level:
+            self._in_top_level_module = True
+        
         new_body = []
-        for stmt in node.body:
+        for i, stmt in enumerate(node.body):
             # Store the original line number of the statement before visiting
             # original_stmt_lineno = stmt.lineno # Not directly used for source map in this heuristic
 
@@ -741,12 +958,16 @@ class MacroExpander(ast.NodeTransformer):
                 # we assume it adds one line to the generated code.
                 # This is a heuristic.
                 # Only increment if it's not a macro call that was already handled by visit_Expr
-                if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and
-                        isinstance(stmt.value.func, ast.Name) and
+                # AND we're in the top-level module
+                if is_top_level and not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and
+                        isinstance(stmt.value.func, ast.Name) and\
                         self._resolve_macro_name(stmt.value.func.id) in self.macro_registry.templates):
                     self.current_generated_lineno += 1
             # If transformed_stmt is None, the statement was removed, so no line increment.
 
+        if is_top_level:
+            self._in_top_level_module = False
+        
         node.body = new_body
         return node
 
@@ -973,13 +1194,7 @@ class MacroExpander(ast.NodeTransformer):
 
                         # --- New for Source Map (similar to class macros) ---
                         if expanded_nodes:
-                            self.macro_call_locations.append((
-                                self.current_generated_lineno,
-                                self.filepath,
-                                node.lineno, # Original macro call line
-                                macro_name
-                            ))
-                            self.current_generated_lineno += len(expanded_nodes)
+                            self._record_source_map_for_expansion(expanded_nodes, full_macro_name, node.lineno)
                         # --- End New for Source Map ---
 
                         # Replace the Expr statement with the list of expanded statements
@@ -1181,13 +1396,7 @@ class MacroExpander(ast.NodeTransformer):
 
                         # --- New for Source Map ---
                         if expanded_nodes:
-                            self.macro_call_locations.append((
-                                self.current_generated_lineno,
-                                self.filepath,
-                                node.lineno, # Original macro call line
-                                macro_name
-                            ))
-                            self.current_generated_lineno += len(expanded_nodes)
+                            self._record_source_map_for_expansion(expanded_nodes, full_macro_name, node.lineno)
                         # --- End New for Source Map ---
 
                         # Replace the Expr statement with the list of expanded statements
@@ -1244,6 +1453,8 @@ class MacroExpander(ast.NodeTransformer):
                         # This is a simple macro decorator - expand it with the function as context
                         # Create a dummy Call node for consistency
                         dummy_call = ast.Call(func=decorator, args=[], keywords=[])
+                        # Copy location info from the decorator to the dummy call
+                        ast.copy_location(dummy_call, decorator)
                         # Remove this decorator from the function before passing it to the macro
                         modified_func = ast.FunctionDef(
                             name=current_node.name,
@@ -1315,6 +1526,8 @@ class MacroExpander(ast.NodeTransformer):
                         # This is a simple macro decorator - expand it with the function as context
                         # Create a dummy Call node for consistency
                         dummy_call = ast.Call(func=decorator, args=[], keywords=[])
+                        # Copy location info from the decorator to the dummy call
+                        ast.copy_location(dummy_call, decorator)
                         # Remove this decorator from the function before passing it to the macro
                         modified_func = ast.AsyncFunctionDef(
                             name=current_node.name,
@@ -1441,10 +1654,16 @@ class MacroExpander(ast.NodeTransformer):
 
             # Update source map
             if expanded_nodes:
+                # Check if the nodes have template source line metadata
+                template_line = func_node.lineno  # Default to function definition line
+                if expanded_nodes and hasattr(expanded_nodes[0], '_template_source_line'):
+                    template_line = expanded_nodes[0]._template_source_line
+                
+                start_line = self.current_generated_lineno
                 self.macro_call_locations.append((
-                    self.current_generated_lineno,
+                    start_line,
                     self.filepath,
-                    func_node.lineno,
+                    template_line,  # Use template line from metadata if available
                     macro_name.split('.')[-1]  # Extract simple name
                 ))
                 self.current_generated_lineno += len(expanded_nodes)
@@ -1563,10 +1782,16 @@ class MacroExpander(ast.NodeTransformer):
 
             # Update source map
             if expanded_nodes:
+                # Check if the nodes have template source line metadata
+                template_line = func_node.lineno  # Default to function definition line
+                if expanded_nodes and hasattr(expanded_nodes[0], '_template_source_line'):
+                    template_line = expanded_nodes[0]._template_source_line
+                
+                start_line = self.current_generated_lineno
                 self.macro_call_locations.append((
-                    self.current_generated_lineno,
+                    start_line,
                     self.filepath,
-                    func_node.lineno,
+                    template_line,  # Use template line from metadata if available
                     macro_name.split('.')[-1]  # Extract simple name
                 ))
                 self.current_generated_lineno += len(expanded_nodes)
@@ -1616,74 +1841,71 @@ class MacroExpander(ast.NodeTransformer):
     def _handle_capture_code(self, node: ast.With, item: ast.withitem) -> List[ast.AST]:
         """
         Handle CAPTURE_CODE context manager.
+        Captures the body of the with statement as AST nodes and adds them to the
+        current macro accumulator. If an 'as' target is provided, it assigns the
+        captured nodes to that target.
         """
-        # For CAPTURE_CODE, we need to transform the with block to capture the code as AST nodes
-        # and add them to the current accumulator
+        # Get the body of the with statement as AST nodes
+        captured_body_nodes = node.body
         
-        # Get the body of the with statement
-        body_nodes = node.body
+        # Check if this is a call to CAPTURE_CODE and extract auto_capture parameter
+        auto_capture = False
+        if isinstance(item.context_expr, ast.Call):
+            # Extract keyword arguments to find auto_capture
+            for keyword in item.context_expr.keywords:
+                if keyword.arg == 'auto_capture' and isinstance(keyword.value, ast.Constant):
+                    auto_capture = keyword.value.value
+                    break
         
-        # If there's an optional_vars (with CAPTURE_CODE() as captured_ast:), we need to handle it
+        # If an 'as' target is provided (e.g., with CAPTURE_CODE() as var_name:)
         if item.optional_vars:
-            # Create an assignment to store the captured AST nodes
             if isinstance(item.optional_vars, ast.Name):
                 target_var_name = item.optional_vars.id
                 
-                # Create an assignment that assigns the body nodes to the target variable
+                # Create an assignment node that assigns the captured AST nodes to the target variable
+                # The captured_body_nodes are already AST nodes, so we just need to put them in a list.
                 assign_node = ast.Assign(
                     targets=[ast.Name(id=target_var_name, ctx=ast.Store())],
-                    value=ast.List(elts=body_nodes, ctx=ast.Load())
+                    value=ast.List(elts=captured_body_nodes, ctx=ast.Load())
                 )
-                # Copy location information from the original node if available
-                if hasattr(node, 'lineno'):
-                    assign_node.lineno = node.lineno
-                if hasattr(node, 'col_offset'):
-                    assign_node.col_offset = node.col_offset
+                ast.copy_location(assign_node, node)
                 ast.fix_missing_locations(assign_node)
                 
-                # Return the assignment node as a list
+                # Return the assignment node as a list of statements
                 return [assign_node]
             else:
                 raise ValueError("CAPTURE_CODE 'as' target must be a simple variable name")
         else:
-            # If there's no optional_vars, we need to add the body nodes to the current accumulator
-            # This is more complex as we need to generate code that will add these nodes to the accumulator
-            # at runtime
-            
-            # For CAPTURE_CODE within AST_ACCUMULATOR_BLOCK, we want to generate calls to QUASI_QUOTE_BLOCK
-            # for each node in the body. However, we need to do this at macro expansion time, not at runtime.
-            
-            # Create a list to hold the transformed nodes
-            result_nodes = []
-            
-            # For each body node, create a call to QUASI_QUOTE_BLOCK
-            for body_node in body_nodes:
-                # Create a call to QUASI_QUOTE_BLOCK with the body node
-                qqb_call = ast.Call(
-                    func=ast.Name(id='QUASI_QUOTE_BLOCK', ctx=ast.Load()),
-                    args=[body_node],
-                    keywords=[]
-                )
-                # Copy location information from the original node if available
-                if hasattr(node, 'lineno'):
-                    qqb_call.lineno = node.lineno
-                if hasattr(node, 'col_offset'):
-                    qqb_call.col_offset = node.col_offset
+            # If auto_capture is True, return the captured nodes directly
+            # This allows them to be processed as part of the accumulator automatically
+            if auto_capture:
+                # Make sure all nodes have proper locations and are valid
+                for captured_node in captured_body_nodes:
+                    ast.fix_missing_locations(captured_node)
+                return captured_body_nodes
+            else:
+                # If no 'as' target and auto_capture is False, explicitly generate QUASI_QUOTE_BLOCK calls for each statement.
+                # This is the behavior expected by tests like test_capture_code_basic.
+                qqb_calls = []
+                for stmt in captured_body_nodes:
+                    # Create a Call node for QUASI_QUOTE_BLOCK(stmt)
+                    qqb_call = ast.Call(
+                        func=ast.Name(id='QUASI_QUOTE_BLOCK', ctx=ast.Load()),
+                        args=[stmt],
+                        keywords=[]
+                    )
+                    # Wrap the call in an Expr statement
+                    qqb_expr = ast.Expr(value=qqb_call)
+                    ast.copy_location(qqb_expr, stmt) # Copy location from the original statement
+                    ast.fix_missing_locations(qqb_expr)
+                    qqb_calls.append(qqb_expr)
                 
-                ast.fix_missing_locations(qqb_call)
+                # Make sure all nodes have proper locations and are valid
+                for node in qqb_calls:
+                    ast.fix_missing_locations(node)
                 
-                # Wrap in an Expr node since this is a statement
-                expr_node = ast.Expr(value=qqb_call)
-                # Copy location information from the original node if available
-                if hasattr(node, 'lineno'):
-                    expr_node.lineno = node.lineno
-                if hasattr(node, 'col_offset'):
-                    expr_node.col_offset = node.col_offset
-                ast.fix_missing_locations(expr_node)
-                
-                result_nodes.append(expr_node)
-            
-            return result_nodes
+                # Return the list of generated QUASI_QUOTE_BLOCK calls
+                return qqb_calls
 
     def _replace_placeholders_in_ast(self, node: ast.AST) -> ast.AST:
         """

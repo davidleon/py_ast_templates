@@ -67,106 +67,62 @@ def _handle_function_call_arg(arg_node: ast.Call, _accumulator: List[ast.AST]):
     """
     _accumulator.append(arg_node)
 
-def _handle_list_arg(arg_node: Union[ast.List, List[ast.AST]], _accumulator: List[ast.AST], exec_globals=None):
+def _handle_list_arg(arg_node: Union[ast.List, List[Any]], _accumulator: List[ast.AST], exec_globals=None):
     """
     Handles an ast.List node or a Python list of AST nodes.
-    Expects elements to be AST nodes directly.
+    Expects elements to be AST nodes, lists of AST nodes, or serialized AST nodes (bytes).
     """
     list_elements = []
     if isinstance(arg_node, ast.List):
-        # If it's an AST List, its elements are already AST nodes.
         list_elements = arg_node.elts
     elif isinstance(arg_node, list):
-        # If it's a Python list, ensure its elements are AST nodes.
         list_elements = arg_node
+    else:
+        # This case should ideally not be reached if arg_node is always ast.List or list
+        # but as a safeguard, if it's a single AST node, append it.
+        # This might happen if a non-list AST node is passed to _handle_list_arg by mistake.
+        if isinstance(arg_node, ast.AST):
+            _accumulator.append(arg_node)
+            return
+        raise ValueError(f"Internal error: _handle_list_arg received unexpected type {type(arg_node)}")
 
-    # Handle serialized AST nodes (for quasi_quote_literal)
-    processed_elements = []
     for element in list_elements:
-        # Check if the element is a Constant containing serialized AST nodes
-        if isinstance(element, ast.Constant) and isinstance(element.value, bytes):
+        if isinstance(element, list):
+            # Recursively handle nested lists
+            _handle_list_arg(element, _accumulator, exec_globals)
+        elif isinstance(element, ast.Constant) and isinstance(element.value, bytes):
+            # Handle serialized AST nodes wrapped in ast.Constant
             try:
                 import pickle
                 deserialized_node = pickle.loads(element.value)
                 if isinstance(deserialized_node, ast.AST):
-                    # Debug print to check line numbers
-                    if isinstance(deserialized_node, ast.FunctionDef):
-                        print(f"DEBUG: Deserialized function '{deserialized_node.name}' has lineno: {getattr(deserialized_node, 'lineno', 'None')}")
-                    processed_elements.append(deserialized_node)
+                    _accumulator.append(deserialized_node)
                 else:
-                    processed_elements.append(element)  # Keep original if not AST
-            except Exception:
-                processed_elements.append(element)  # Keep original if deserialization fails
-        # Check if the element is a bytes object (serialized AST node)
+                    raise ValueError(f"Deserialized object from bytes in ast.Constant is not an AST node: {type(deserialized_node)}")
+            except Exception as e:
+                raise ValueError(f"Failed to deserialize AST node from ast.Constant bytes: {e}") from e
         elif isinstance(element, bytes):
+            # Handle raw serialized AST nodes (bytes)
             try:
                 import pickle
                 deserialized_node = pickle.loads(element)
                 if isinstance(deserialized_node, ast.AST):
-                    # Debug print to check line numbers
-                    if isinstance(deserialized_node, ast.FunctionDef):
-                        print(f"DEBUG: Deserialized function '{deserialized_node.name}' has lineno: {getattr(deserialized_node, 'lineno', 'None')}")
-                    processed_elements.append(deserialized_node)
+                    _accumulator.append(deserialized_node)
                 else:
-                    processed_elements.append(element)  # Keep original if not AST
-            except Exception:
-                processed_elements.append(element)  # Keep original if deserialization fails
-        else:
-            processed_elements.append(element)
-    
-    # If exec_globals is provided, transform the AST nodes to replace parameter references
-    # NOTE: We've disabled this transformation to preserve variable reference semantics
-    # Previously, this would replace variable references with their current values,
-    # which breaks the expected behavior where generated code should reference variables
-    # rather than inline their values.
-    # 
-    # For example, if a macro generates 'result = context_value', it should generate
-    # that exact code, not 'result = None' (where None is the current value of context_value).
-    # The variable reference should be preserved for execution time evaluation.
-    if exec_globals:
-        # Disabled: This transformation was causing incorrect behavior
-        # class ParamReplaceTransformer(ast.NodeTransformer):
-        #     def __init__(self, exec_globals):
-        #         self.exec_globals = exec_globals
-        #         
-        #     def visit_Name(self, node):
-        #         if isinstance(node.ctx, ast.Load) and node.id in self.exec_globals:
-        #             # Replace with constant value if it's a simple type
-        #             value = self.exec_globals[node.id]
-        #             if isinstance(value, (int, float, str, bool, type(None))):
-        #                 return ast.Constant(value=value)
-        #             # For more complex objects, we could handle them differently if needed
-        #             # For now, let's handle them the same way
-        #             elif hasattr(value, '__dict__') or isinstance(value, (list, dict, tuple)):
-        #                 # For complex types, we can't easily convert to AST constant
-        #                 # So just leave the original node
-        #                 pass
-        #         return self.generic_visit(node)
-        # 
-        # for i, element in enumerate(processed_elements):
-        #     if isinstance(element, ast.AST):
-        #         transformer = ParamReplaceTransformer(exec_globals)
-        #         processed_elements[i] = transformer.visit(element)
-        pass  # Do nothing - preserve variable references in generated code
-    
-    # Check if this is coming from quasi_quote_literal (list of processed AST nodes)
-    # If it's a single item and it's from quasi_quote_literal, we might want to wrap it
-    # in a ManipulableASTNodes object if it's being used in a specific context
-    # But for now, just add the processed elements to the accumulator
-    for element in processed_elements:
-        if not isinstance(element, ast.AST):
-            # Check if it's a ManipulableASTNodes object (from enhanced quasi_quote_literal)
-            if hasattr(element, 'astnodes') and hasattr(element, '__iter__'):
-                # If it's a ManipulableASTNodes object, emit all its nodes
-                for manipulable_node in element.astnodes:
-                    if not isinstance(manipulable_node, ast.AST):
-                        raise ValueError(f"ManipulableASTNodes contains non-AST objects: {type(manipulable_node)}")
-                    _accumulator.append(manipulable_node)
-            else:
-                raise ValueError(f"QUASI_QUOTE_BLOCK list argument must contain only AST nodes, got {type(element)}. "
-                               f"If you're using structure templates with multiple functions, call QUASI_QUOTE_BLOCK for each function separately instead of passing a list of functions.")
-        else:
+                    raise ValueError(f"Deserialized object from bytes is not an AST node: {type(deserialized_node)}")
+            except Exception as e:
+                raise ValueError(f"Failed to deserialize AST node from bytes: {e}") from e
+        elif isinstance(element, ast.AST):
+            # Handle direct AST nodes
             _accumulator.append(element)
+        elif hasattr(element, 'astnodes') and hasattr(element, '__iter__'):
+            # Handle ManipulableASTNodes object
+            for manipulable_node in element.astnodes:
+                if not isinstance(manipulable_node, ast.AST):
+                    raise ValueError(f"ManipulableASTNodes contains non-AST objects: {type(manipulable_node)}")
+                _accumulator.append(manipulable_node)
+        else:
+            raise ValueError(f"QUASI_QUOTE_BLOCK list argument must contain only AST nodes, lists of AST nodes, or serialized AST nodes (bytes), got {type(element)}.")
 
 def _handle_name_arg(arg_node: ast.Name, _accumulator: List[ast.AST]):
     """
@@ -181,7 +137,28 @@ def _handle_ast_node_arg(arg_node: ast.AST, _accumulator: List[ast.AST]):
     """
     _accumulator.append(arg_node)
 
-def QUASI_QUOTE_BLOCK(arg_node: Any, _accumulator: List[ast.AST], exec_globals=None):
+def _handle_callable_arg(arg_node: Any, _accumulator: List[ast.AST], exec_globals=None):
+    """
+    Handles a callable function object passed to QUASI_QUOTE_BLOCK for implicit AST capture.
+    """
+    try:
+        import inspect
+        import textwrap
+        source_code = inspect.getsource(arg_node)
+        # Dedent the source code to correctly parse it
+        dedented_source_code = textwrap.dedent(source_code)
+        # Parse the function's source code into an AST module
+        func_ast = ast.parse(dedented_source_code)
+        # The body of the function is a list of statements
+        # Check if the first element of the body is a function definition
+        if isinstance(func_ast, ast.Module) and func_ast.body and isinstance(func_ast.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _accumulator.extend(func_ast.body[0].body)
+        else:
+            raise RuntimeError(f"Could not extract function body AST from callable object {arg_node.__name__}. This might happen for nested functions or dynamically generated code. Consider using `quasi_quote_literal` as a fallback.")
+    except (TypeError, OSError, RuntimeError) as e:
+        raise RuntimeError(f"Failed to implicitly capture AST for function '{arg_node.__name__}': {e}. Consider using `quasi_quote_literal` as a fallback.") from e
+
+def QUASI_QUOTE_BLOCK(arg_node: Any, _accumulator: List[ast.AST], exec_globals=None, _source_line: int = None):
     """
     The explicit command to emit AST nodes into the AST_ACCUMULATOR_BLOCK.
     This function is called during the execution of the macro's Python logic.
@@ -193,18 +170,12 @@ def QUASI_QUOTE_BLOCK(arg_node: Any, _accumulator: List[ast.AST], exec_globals=N
             - A list of ast.AST nodes
             - A callable function object (for implicit AST capture)
             - A string containing valid Python code (will be parsed to AST)
-        _accumulator: The list where AST nodes are accumulated
-        exec_globals: Optional execution globals for evaluating arguments
-    
-    Examples:
-        # With AST nodes
-        QUASI_QUOTE_BLOCK(ast.parse("print('Hello')").body[0])
-        
-        # With string literals (new feature)
-        QUASI_QUOTE_BLOCK("print('Hello from string macro')")
-        QUASI_QUOTE_BLOCK("x = 42\ny = x * 2")
-        QUASI_QUOTE_BLOCK(f"result = {value} * 2")
+        _accumulator: The list to append generated AST nodes to.
+        exec_globals: The globals dictionary for execution context (optional).
+        _source_line: The line number in the macro definition where this call originated (optional).
     """
+    start_index = len(_accumulator)
+
     if isinstance(arg_node, str):
         # Handle string literals by parsing them into AST nodes
         # This allows QUASI_QUOTE_BLOCK("print('hello')") syntax
@@ -215,59 +186,41 @@ def QUASI_QUOTE_BLOCK(arg_node: Any, _accumulator: List[ast.AST], exec_globals=N
             parsed_ast = ast.parse(dedented_str)
             # Add each statement in the parsed module to the accumulator
             for node in parsed_ast.body:
+                if _source_line is not None:
+                    for child in ast.walk(node):
+                        setattr(child, '_template_source_line', _source_line)
                 _accumulator.append(node)
         except SyntaxError as e:
-            raise ValueError(f"QUASI_QUOTE_BLOCK received an invalid Python string: '{arg_node}'. Error: {e}")
-    elif isinstance(arg_node, ast.Call):
-        _handle_function_call_arg(arg_node, _accumulator)
-    elif isinstance(arg_node, ast.List) or isinstance(arg_node, list):
-        _handle_list_arg(arg_node, _accumulator, exec_globals)
-    elif isinstance(arg_node, ast.Name):
-        _handle_name_arg(arg_node, _accumulator)
-    elif isinstance(arg_node, ast.AST): # Generic AST node
+            raise SyntaxError(f"Invalid Python code in QUASI_QUOTE_BLOCK string: {e}")
+            
+    elif isinstance(arg_node, ast.AST):
+        # Handle single AST node
         _handle_ast_node_arg(arg_node, _accumulator)
-    elif callable(arg_node): # Handle function objects for implicit AST capture
-        try:
-            import inspect
-            import textwrap
-            source_code = inspect.getsource(arg_node)
-            # Dedent the source code to correctly parse it
-            dedented_source_code = textwrap.dedent(source_code)
-            # Parse the function's source code into an AST module
-            func_ast = ast.parse(dedented_source_code)
-            # The body of the function is a list of statements
-            if isinstance(func_ast, ast.Module) and func_ast.body and isinstance(func_ast.body, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                _accumulator.extend(func_ast.body.body)
-            else:
-                raise RuntimeError(f"Could not extract function body AST from callable object {arg_node.__name__}. This might happen for nested functions or dynamically generated code. Consider using `quasi_quote_literal` as a fallback.")
-        except (TypeError, OSError, RuntimeError) as e:
-            raise RuntimeError(f"Failed to implicitly capture AST for function '{arg_node.__name__}': {e}. Consider using `quasi_quote_literal` as a fallback.") from e
-    elif hasattr(arg_node, 'astnodes') and hasattr(arg_node, '__iter__'):
-        # Handle ManipulableASTNodes object - extract and emit its AST nodes
-        for manipulable_node in arg_node.astnodes:
-            if isinstance(manipulable_node, ast.AST):
-                _accumulator.append(manipulable_node)
-            else:
-                raise ValueError(f"ManipulableASTNodes contains non-AST objects: {type(manipulable_node)}")
-    else:
-        # Provide more specific guidance for common mistakes
-        if hasattr(arg_node, '__class__') and 'quasi_quote_literal' in str(type(arg_node)):
-            raise ValueError(f"QUASI_QUOTE_BLOCK received a quasi_quote_literal context manager object. "
-                           f"You need to use it inside a 'with' statement and pass the captured nodes, not the context manager itself. "
-                           f"Example: with quasi_quote_literal() as nodes: def func(): pass; QUASI_QUOTE_BLOCK(nodes)")
         
-        # Check for other common mistakes
+    elif isinstance(arg_node, (list, ast.List)):
+        # Handle list of AST nodes
+        _handle_list_arg(arg_node, _accumulator, exec_globals)
+        
+    elif callable(arg_node):
+        # Handle callable (implicit capture)
+        _handle_callable_arg(arg_node, _accumulator, exec_globals)
+        
+    elif hasattr(arg_node, 'astnodes'):
+         # Handle ManipulableASTNodes object
+        for node in arg_node.astnodes:
+             _accumulator.append(node)
+             
+    else:
+        # Check if it's a list of non-AST objects (e.g. strings) which is not supported directly
         if isinstance(arg_node, list) and len(arg_node) > 0 and not isinstance(arg_node[0], ast.AST):
             raise ValueError(f"QUASI_QUOTE_BLOCK received a list containing non-AST objects. "
                            f"Each element must be an AST node, got {type(arg_node[0])} in the list. "
                            f"If you're trying to emit multiple functions, call QUASI_QUOTE_BLOCK for each one individually.")
         
         raise ValueError(f"QUASI_QUOTE_BLOCK argument must be an AST node (e.g., ast.Call, ast.List, ast.Name, or other ast.AST type), "
-                       f"a list of AST nodes, a string literal, or a callable function object, got {type(arg_node)}. "
-                       f"Common fixes: "
-                       f"1) Use with quasi_quote_literal() as nodes: ...; QUASI_QUOTE_BLOCK(nodes) "
-                       f"2) For multiple functions, call QUASI_QUOTE_BLOCK for each one "
-                       f"3) Ensure you're passing actual AST nodes, not context managers or other objects")
+                       f"a list of AST nodes, a callable (function), or a string. Got {type(arg_node)}.")
+
+
 
 class ManipulableASTNodes:
     """Enhanced AST nodes container with intuitive manipulation methods."""

@@ -330,6 +330,56 @@ def structure_template(func: Callable) -> Callable:
             return new_expr
 
         def visit_With(self, node: ast.With) -> Any:
+            # Check for QUASI_QUOTE_BLOCK
+            is_qqb = False
+            if node.items:
+                context_expr = node.items[0].context_expr
+                if isinstance(context_expr, (ast.Call, ast.Name)) and 'QUASI_QUOTE_BLOCK' in ast.dump(context_expr):
+                    is_qqb = True
+
+            if is_qqb:
+                # This is a 'with QUASI_QUOTE_BLOCK():' statement.
+                # We need to transform its body into a call to _pptms_qqb_internal_call
+                # with the body as the arg_node.
+                
+                # The body needs to be visited first to apply any nested transformations.
+                transformed_body = [self.visit(stmt) for stmt in node.body]
+                
+                # Serialize the transformed body nodes so they can be passed as expressions
+                import pickle
+                serialized_nodes = []
+                for stmt in transformed_body:
+                    serialized_node = pickle.dumps(stmt)
+                    const_node = ast.Constant(value=serialized_node)
+                    ast.copy_location(const_node, stmt)
+                    serialized_nodes.append(const_node)
+                
+                # Create a list of the serialized nodes
+                list_node = ast.List(elts=serialized_nodes, ctx=ast.Load())
+                ast.copy_location(list_node, node)
+                
+                # Now, create the call to _pptms_qqb_internal_call
+                func_name = ast.Name(id='_pptms_qqb_internal_call', ctx=ast.Load())
+                ast.copy_location(func_name, node)
+                
+                acc_name_arg = ast.Name(id=accumulator_name, ctx=ast.Load())
+                ast.copy_location(acc_name_arg, node)
+                
+                locals_call_arg = ast.Call(func=ast.Name(id='locals', ctx=ast.Load()), args=[], keywords=[])
+                ast.copy_location(locals_call_arg, node)
+
+                new_call = ast.Call(
+                    func=func_name,
+                    args=[list_node, acc_name_arg, locals_call_arg],
+                    keywords=[]
+                )
+                ast.copy_location(new_call, node)
+                
+                new_expr = ast.Expr(value=new_call)
+                ast.copy_location(new_expr, node) 
+                
+                return new_expr
+
             # Handle CAPTURE_CODE context manager in structure templates
             for item in node.items:
                 if isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name) and item.context_expr.func.id == 'CAPTURE_CODE':
@@ -343,11 +393,17 @@ def structure_template(func: Callable) -> Callable:
                     if auto_capture:
                         # Transform the with block to automatically emit nodes via QUASI_QUOTE_BLOCK
                         result_nodes = []
+                        import pickle
                         for body_node in node.body:
-                            # Create a call to QUASI_QUOTE_BLOCK with the body node
+                            # Serialize the body node
+                            serialized_node = pickle.dumps(body_node)
+                            const_node = ast.Constant(value=serialized_node)
+                            ast.copy_location(const_node, body_node)
+
+                            # Create a call to QUASI_QUOTE_BLOCK with the serialized node
                             qqb_call = ast.Call(
                                 func=ast.Name(id='QUASI_QUOTE_BLOCK', ctx=ast.Load()),
-                                args=[body_node],
+                                args=[const_node],
                                 keywords=[]
                             )
                             ast.copy_location(qqb_call, node)

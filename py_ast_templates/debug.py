@@ -183,10 +183,10 @@ class MacroContext:
         Returns:
             A SourceReference object with location information
         """
-        lineno = getattr(node, 'lineno', self.original_location.lineno)
-        col_offset = getattr(node, 'col_offset', self.original_location.col_offset)
-        end_lineno = getattr(node, 'end_lineno', lineno)
-        end_col_offset = getattr(node, 'end_col_offset', col_offset + 1)
+        lineno = self.original_location.lineno
+        col_offset = self.original_location.col_offset
+        end_lineno = self.original_location.lineno
+        end_col_offset = self.original_location.col_offset + 1
         
         # Get the original source text for this node if possible
         original_text = ""

@@ -26,7 +26,7 @@ The PPTMS is defined by the interaction between the scope accumulator and the ex
 
 | Component | Name | Role and Corrected Semantics |
 | :--- | :--- | :--- |
-| **Macro Scope** | **`@macro_template`** | Registers a function as a macro. Its body is run via **`exec`** in a special context that uses a temporary, local $\text{AST}$ accumulator. **All static code in this scope is discarded.** |
+| **Macro Scope** | **`@macro_template`** | Registers a function as a macro. Its body is run via **`exec`** as a compile-time logic block. To generate AST, calls must be made to `QUASI_QUOTE_BLOCK` from within an `AST_ACCUMULATOR_BLOCK`. The accumulator context is not available outside this block. **All static code in the macro body is discarded.** |
 | **Emission Command** | **`QUASI_QUOTE_BLOCK(argument)`** | The explicit command to **emit $\text{AST}$ nodes** into the accumulator. This is the single **unquote** function. It can implicitly accept a Python function object, attempting to convert it to AST. If this conversion fails (e.g., for nested functions where `inspect.getsource()` is unreliable), a `RuntimeError` will be raised, prompting the use of `quasi_quote_literal`. |
 | **Hygiene Tool** | **`gensym(prefix)`** | Returns a **`UniqueName`** object for hygienic variable substitution by the **`ContextSplicer`**. |
 

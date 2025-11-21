@@ -28,7 +28,7 @@ Macro logic can be defined using simple functions (`@macro_template`) or statefu
 
 ### 1.1. Simple Macro Function (`@macro_template`)
 
-The `@macro_template` decorator registers a Python function as the macro entry point. Its body is executed via **`exec`** and acts as the **Macro Scope** where $\text{AST}$ nodes are collected into the main accumulator.
+The `@macro_template` decorator registers a Python function as the macro entry point. Its body is executed at compile-time as a logic block. To generate and collect AST nodes, all `QUASI_QUOTE_BLOCK` calls must be placed inside an `AST_ACCUMULATOR_BLOCK`.
 
 ### 1.2. Stateful Macro Class (`@macro_template_class`) 🛠️
 

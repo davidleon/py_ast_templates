@@ -6,7 +6,7 @@ This document outlines the core classes, decorators, and functions within the `p
 
 ### 1.1 `@macro_template` (Decorator)
 *   **Source**: `py_ast_templates/registry.py`
-*   **Functionality**: Marks a Python function as a top-level macro entry point. The `MacroExpander` identifies and executes these functions. The body of a `@macro_template` function defines the "macro logic" that orchestrates the generation of Abstract Syntax Tree (AST) nodes.
+*   **Functionality**: Marks a Python function as a top-level macro entry point. The `MacroExpander` executes the body of this function at compile-time to perform macro logic. **Crucially, to generate AST, all `QUASI_QUOTE_BLOCK` calls must be placed within an `AST_ACCUMULATOR_BLOCK` inside the function body.** This block provides the necessary context for AST accumulation.
     This decorator can also be used as a function decorator to transform decorated functions.
 *   **API**:
     ```python
@@ -158,7 +158,7 @@ except Exception as {exception_var.id}:
 
 ### 1.8. `QUASI_QUOTE_BLOCK` (Function)
 *   **Source**: `py_ast_templates/quoting.py`
-*   **Functionality**: The explicit command to emit AST nodes into the current `AST_ACCUMULATOR_BLOCK`. When called within a `@structure_template` function, it's transformed to append its argument (as an AST node) to the decorator-injected accumulator. When called directly within a `@macro_template`'s `AST_ACCUMULATOR_BLOCK`, it appends its argument to the main macro accumulator. It expects its argument to be an `ast.AST` node, a list of `ast.AST` nodes, or a string containing valid Python code.
+*   **Functionality**: The explicit command to emit AST nodes. **This function can only be used in two contexts:** 1) inside a function decorated with `@structure_template`, or 2) inside an `AST_ACCUMULATOR_BLOCK` within a `@macro_template` function. Calling it anywhere else will result in a `TypeError`. It appends its argument (an `ast.AST` node, a list of nodes, or a code string) to the active accumulator.
 *   **API**:
     ```python
     def QUASI_QUOTE_BLOCK(arg_node: Any, _accumulator: List[ast.AST]):
@@ -186,6 +186,28 @@ except Exception as {exception_var.id}:
     print(result)
     """)
     ```
+*   **Correct vs. Incorrect Usage in `@macro_template`**:
+
+    The following example demonstrates the correct and incorrect ways to use `QUASI_QUOTE_BLOCK` inside a `@macro_template`.
+
+    ```python
+    from py_ast_templates import macro_template, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK, Placeholder
+
+    # INCORRECT: This will raise a TypeError
+    @macro_template
+    def incorrect_macro(var_name: Placeholder[str]):
+        # This call is in an invalid context. The MacroExpander does not inject
+        # the accumulator here, leading to a TypeError for the missing `_accumulator` argument.
+        QUASI_QUOTE_BLOCK(f"{var_name} = 'hello'")
+
+    # CORRECT: The call is wrapped in the required block
+    @macro_template
+    def correct_macro(var_name: Placeholder[str]):
+        # By wrapping the call in AST_ACCUMULATOR_BLOCK, we provide the
+        # necessary context for the MacroExpander to inject the accumulator.
+        with AST_ACCUMULATOR_BLOCK():
+            QUASI_QUOTE_BLOCK(f"{var_name} = 'hello'")
+    ```
 
 ### 1.9. `quasi_quote_literal` (Context Manager)
 *   **Source**: `py_ast_templates/quoting.py` and `py_ast_templates/macro_system.py`
@@ -211,7 +233,7 @@ except Exception as {exception_var.id}:
 
 ### 1.10. `CAPTURE_CODE` (Context Manager)
 *   **Source**: `py_ast_templates/capture_code.py` and `py_ast_templates/macro_system.py`
-*   **Functionality**: This context manager allows you to capture Python code as AST nodes without executing it. When code runs inside `with CAPTURE_CODE():`, it gets converted to AST nodes without being executed as Python code. This preserves the exact code structure including all statements, expressions, and control flow. The captured AST nodes are automatically added to the current accumulator (like `QUASI_QUOTE_BLOCK` does).
+*   **Functionality**: This context manager allows you to capture a block of Python code as a list of AST nodes without executing it. **It must be used with an `as` clause** to assign the captured nodes to a variable. The captured nodes can then be manipulated or added to a macro's output inside an `AST_ACCUMULATOR_BLOCK`.
 *   **API**:
     ```python
     class CAPTURE_CODE:
@@ -224,20 +246,16 @@ except Exception as {exception_var.id}:
     ```
 *   **Usage**:
     ```python
-    # Within AST_ACCUMULATOR_BLOCK
-    with AST_ACCUMULATOR_BLOCK() as acc:
-        with CAPTURE_CODE():
-            x = 10
-            y = x + 5
-            print(y)
-    # The accumulator now contains the AST nodes for the three statements
-    
-    # Independent usage with implicit accumulator
-    with CAPTURE_CODE() as captured_ast:
+    # Capture a block of code into the 'my_nodes' variable
+    with CAPTURE_CODE() as my_nodes:
         x = 10
         y = x + 5
         print(y)
-    # captured_ast now contains the AST nodes for the three statements
+    
+    # `my_nodes` is now a list of AST nodes that can be manipulated.
+    # To add them to the macro's output, use QUASI_QUOTE_BLOCK.
+    with AST_ACCUMULATOR_BLOCK():
+        QUASI_QUOTE_BLOCK(my_nodes)
     ```
 
 ### 1.11. `MacroExpander` (Class)
