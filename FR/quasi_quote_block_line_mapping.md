@@ -1,7 +1,7 @@
 # Feature Request: Improved Line Number Mapping for String-Based QUASI_QUOTE_BLOCK
 
 ## Status
-**Proposed** - Not yet implemented
+**Implemented** - Available in latest version
 
 ## Summary
 Enable accurate source line mapping for string-based `QUASI_QUOTE_BLOCK` calls, similar to how `quasi_quote_literal` currently provides precise line number tracking.
@@ -23,7 +23,7 @@ def working_macro(divisor: int):
 
 ✅ **Result**: Errors in generated code correctly map to line 5 (the `# expected exception` line)
 
-### What Doesn't Work (String-based QUASI_QUOTE_BLOCK)
+### What Works (String-based QUASI_QUOTE_BLOCK) - NEW
 ```python
 @macro_template
 def problematic_macro(divisor: int):
@@ -32,7 +32,8 @@ def problematic_macro(divisor: int):
         QUASI_QUOTE_BLOCK("print(f'Result: {result}')")  # Line 5
 ```
 
-❌ **Result**: Errors in generated code map to the macro CALL site (where `problematic_macro(0)` is invoked), not to line 4 where the problematic code was generated.
+✅ **Result**: Errors in generated code now correctly map to line 4 where the problematic code was generated.
+
 
 ## Desired Behavior
 

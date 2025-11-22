@@ -22,9 +22,18 @@ class AST_ACCUMULATOR_BLOCK:
 # The QUASI_QUOTE_BLOCK function is the explicit command to emit AST nodes
 # into the accumulator. Its action depends on its argument type.
 def _evaluate_ast_node(node: ast.AST, _exec_globals: Dict[str, Any]) -> Any:
-    # This function is used for evaluating AST nodes that are *not* intended
-    # to be treated as AST literals, but rather as Python expressions
-    # that yield values (e.g., in pre-accumulator assignments).
+    """
+    Evaluates an AST node by executing it in the provided execution context.
+    This function is used for evaluating AST nodes that are *not* intended
+    to be treated as AST literals, but rather as Python expressions
+    that yield values (e.g., in pre-accumulator assignments).
+    """
+    # Add a safety check to ensure we're working with an AST node
+    if not isinstance(node, ast.AST):
+        # If it's not an AST node, return as-is
+        # This handles cases where the function is called on non-AST objects
+        return node
+    
     # NOTE: This function is designed for evaluating simple AST expressions (literals, names, calls, attributes, lists).
     # It does not support complex Python expressions like binary operations, unary operations, if expressions, etc.
     # Due to its recursive nature, deeply nested AST structures could lead to a RecursionError.
