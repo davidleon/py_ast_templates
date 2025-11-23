@@ -92,7 +92,53 @@ class _MacroExecutionLogic:
         self.expander._current_macro_exec_globals = exec_globals
         
         from .quoting import QUASI_QUOTE_BLOCK
-        exec_globals['QUASI_QUOTE_BLOCK'] = lambda arg_node, _source_line=None: QUASI_QUOTE_BLOCK(arg_node, self.expander.current_macro_accumulator, exec_globals, _source_line=_source_line)
+        
+        # Track the current line in generated code
+        if not hasattr(self.expander, '_qqb_generated_line_counter'):
+            self.expander._qqb_generated_line_counter = 1
+        
+        # Create a wrapper that records source map entries
+        def qqb_wrapper(arg_node, _source_line=None):
+            # Record the current accumulator size before adding nodes
+            start_index = len(self.expander.current_macro_accumulator)
+            
+            # Call the actual QUASI_QUOTE_BLOCK
+            QUASI_QUOTE_BLOCK(arg_node, self.expander.current_macro_accumulator, exec_globals, _source_line=_source_line)
+            
+            # Record source map entries for the newly added nodes
+            macro_name = exec_globals.get('__current_macro_name__', 'unknown_macro')
+            macro_def_file = exec_globals.get('__current_macro_def_file__', self.expander.filepath)
+            
+            # Calculate how many nodes were added
+            end_index = len(self.expander.current_macro_accumulator)
+            
+            # For each newly added top-level node
+            for i in range(start_index, end_index):
+                node = self.expander.current_macro_accumulator[i]
+                
+                # Collect all unique line numbers from this AST subtree
+                lines_in_node = set()
+                for ast_node in ast.walk(node):
+                    if hasattr(ast_node, 'lineno'):
+                        lines_in_node.add(ast_node.lineno)
+                
+                # Sort the lines to process them in order
+                for template_line in sorted(lines_in_node):
+                    # Map this template line to the current generated line
+                    generated_line = self.expander._qqb_generated_line_counter
+                    
+                    # Record the mapping
+                    self.expander.macro_call_locations.append((
+                        generated_line,
+                        macro_def_file,
+                        template_line,
+                        macro_name
+                    ))
+                    
+                    # Increment for next line
+                    self.expander._qqb_generated_line_counter += 1
+        
+        exec_globals['QUASI_QUOTE_BLOCK'] = qqb_wrapper
         exec_globals['acc'] = self.expander.current_macro_accumulator
         exec_globals['_pptms_qqb_internal_call'] = self.expander._pptms_qqb_internal_call
         exec_globals['_handle_function_call_arg'] = self.expander._handle_function_call_arg
@@ -336,6 +382,9 @@ class _MacroExecutionLogic:
         
         self.expander.current_macro_accumulator = []
         
+        # Reset the generated line counter for this macro expansion
+        self.expander._qqb_generated_line_counter = 1
+        
         macro_def_lineno = macro_info.get('absolute_def_lineno', 0)
         
         macro_func_def = copy.deepcopy(macro_func_def)
@@ -346,6 +395,11 @@ class _MacroExecutionLogic:
         macro_func_def = injector.visit(macro_func_def)
         
         exec_globals = self.prepare_execution_environment(macro_func, user_args, macro_def_lineno)
+        
+        # Add macro context for source mapping
+        exec_globals['__current_macro_name__'] = registered_macro_name.split('.')[-1]  # Use short name
+        exec_globals['__current_macro_def_file__'] = macro_info.get('absolute_def_filename', self.expander.filepath)
+
 
         temp_macro_module_ast = ast.Module(body=[macro_func_def], type_ignores=[])
         ast.fix_missing_locations(temp_macro_module_ast)

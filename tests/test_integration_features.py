@@ -1,18 +1,15 @@
 """
 Integration test showing both features working together
 """
-"""
-Integration test showing both features working together
-"""
 import ast
 import pytest
-from py_ast_templates.easy_ast import easy_ast_template
+from py_ast_templates.core import ast_template
 from py_ast_templates.capture_code import CAPTURE_CODE, capture_code_block
 
 
-# --- Feature 1: Easy AST Template System ---
+# --- Feature 1: AST Template System ---
 
-@easy_ast_template
+@ast_template
 def generate_query(table, columns=None):
     """Write normal Python code that becomes AST nodes."""
     if columns is None:
@@ -22,7 +19,7 @@ def generate_query(table, columns=None):
     print(query)
 
 
-@easy_ast_template
+@ast_template
 def generate_insert(table, values):
     """Generate an INSERT statement."""
     columns = list(values.keys())
@@ -45,7 +42,7 @@ def sample_business_logic():
 
 def test_integration():
     """Test both features working together."""
-    # Test 1: Easy AST Template System
+    # Test 1: AST Template System
     query_nodes = generate_query("users", ["id", "name", "email"])
     insert_nodes = generate_insert("users", {"name": "John", "email": "john@example.com"})
     

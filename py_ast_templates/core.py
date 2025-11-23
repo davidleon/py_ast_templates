@@ -480,27 +480,3 @@ def structure_template(func: Callable) -> Callable:
     return new_func
 
 
-def easy_ast_template(func: Callable) -> 'EasyASTTemplate':
-    """
-    Decorator that captures a function's body as an AST template and allows
-    for automatic transformation of function calls to AST nodes.
-    
-    The decorated function can be called directly to generate AST nodes,
-    eliminating the need for manual AST construction.
-    
-    Example:
-        @easy_ast_template
-        def generate_query(table, columns=None):
-            '''Write normal Python code that becomes AST nodes.'''
-            if columns is None:
-                query = f"SELECT * FROM {table}"
-            else:
-                query = f"SELECT {', '.join(columns)} FROM {table}"
-            print(query)
-            
-        # Usage becomes trivial:
-        ast_nodes = generate_query("users", ["id", "name"])
-    """
-    # Import here to avoid circular imports
-    from py_ast_templates.easy_ast import EasyASTTemplate, easy_ast_template as easy_ast_template_impl
-    return easy_ast_template_impl(func)

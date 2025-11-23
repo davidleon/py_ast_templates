@@ -30,7 +30,6 @@ def greet_macro(name: str):
 
 if __name__ == "__main__":
     print("--- Expanding 'greet_macro' ---")
-    from py_ast_templates.macro_system import MacroExpander
     import textwrap
     import ast
 
@@ -54,6 +53,7 @@ if __name__ == "__main__":
     print("\n--- Executing Generated Code ---")
     compiled_code = compile_ast(generated_ast_from_source)
     exec_ast(compiled_code, globals(), locals())
+    print("Example run successfully!")
 ```
 
 **Explanation:**
@@ -155,6 +155,7 @@ if __name__ == "__main__":
     print("\n--- Executing Generated Code ---")
     compiled_code = compile_ast(generated_ast_from_source)
     exec_ast(compiled_code, globals(), locals())
+    print("Example run successfully!")
 ```
 
 **Explanation:**

@@ -6,6 +6,7 @@ class SourceMapEntry:
     template_name: str
     template_line: int
     generated_line: int
+    template_file: str = None  # Path to the file containing the macro definition
 
 @dataclass
 class SourceMap:

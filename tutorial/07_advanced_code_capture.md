@@ -1,3 +1,20 @@
+# Tutorial 7: Advanced Code Capture with `capture_code_block`
+
+This tutorial explores `capture_code_block`, a decorator that allows you to capture the entire body of a function (or async function) as a list of AST nodes. This is particularly useful for defining reusable code snippets that can be injected into your generated code, maintaining their original structure and logic.
+
+## `py_ast_templates.capture_code.capture_code_block`
+
+The `capture_code_block` decorator transforms a function into an AST template. When the decorated function is called, it doesn't execute its Python logic; instead, it returns a list of AST nodes representing its body. This allows for the definition of complex, multi-statement code blocks that can be easily manipulated and spliced into generated code.
+
+**Key Features:**
+*   **Function Body as AST:** The entire body of the decorated function is captured as a list of AST nodes.
+*   **Parameter Substitution:** Function arguments are automatically substituted into the captured AST, similar to `@ast_template`.
+*   **Supports Async Functions:** Can capture the body of `async def` functions.
+*   **Reusable Code Snippets:** Ideal for defining complex, multi-statement code blocks that can be reused across different macros.
+
+**Example: `tutorial/examples/07_capture_code_block_demo.py`**
+
+```python
 import ast
 import textwrap
 from py_ast_templates import macro_template, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
@@ -82,7 +99,7 @@ if __name__ == "__main__":
     advanced_capture_macro("file.csv", "https://api.example.com/data")
     """ )
     
-    expander = MacroExpander(global_context=globals(), filepath="08_capture_code_block_demo.py")
+    expander = MacroExpander(global_context=globals(), filepath="07_capture_code_block_demo.py")
     expanded_code, _ = expander.expand_macros(macro_call_source)
     
     print("\n--- Generated AST ---")
@@ -93,3 +110,12 @@ if __name__ == "__main__":
     compiled_code = compile_ast(generated_ast)
     exec_ast(compiled_code, globals(), locals())
     print("Example run successfully!")
+```
+
+**Explanation:**
+*   `capture_code_block(function)`: This function takes an undecorated function and returns its body as a list of AST nodes.
+*   `captured_logic_body = capture_code_block(_my_logic_body)`: Captures the AST of `_my_logic_body` function body.
+*   `ast.FunctionDef(...)` and `ast.AsyncFunctionDef(...)`: Manually construct AST function definitions with the captured body.
+*   `QUASI_QUOTE_BLOCK(my_captured_logic_func_def)`: Splice the constructed function definition into the macro's output.
+
+`capture_code_block` is a powerful tool for creating complex, multi-statement code templates that maintain the readability and structure of regular Python functions, while providing the flexibility of AST manipulation.

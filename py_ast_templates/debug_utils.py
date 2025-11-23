@@ -60,11 +60,14 @@ def print_template_error_hint(
         if source_map_entry:
             # The template_line in SourceMapEntry is already the absolute line number
             template_absolute_error_line_display = source_map_entry.template_line
+            
+            # Use the template file from the source map entry if available
+            template_source_file = source_map_entry.template_file if hasattr(source_map_entry, 'template_file') and source_map_entry.template_file else template_file_path
 
             print(f"\n--- Source Map Hint ---")
             print(f"The error in generated code line {generated_error_line} corresponds to template '{source_map_entry.template_name}' line {template_absolute_error_line_display}.")
 
-            _print_template_snippet(template_file_path, template_absolute_error_line_display, context_lines)
+            _print_template_snippet(template_source_file, template_absolute_error_line_display, context_lines)
 
         else:
             print(f"\n--- Source Map Hint ---")

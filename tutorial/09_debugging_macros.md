@@ -1,4 +1,4 @@
-# Tutorial 10: Debugging Macros and Error Reporting
+# Tutorial 9: Debugging Macros and Error Reporting
 
 Debugging metaprograms can be challenging, as errors often occur in the *generated* code, making it difficult to trace back to the original macro definition. The `py_ast_templates` library provides powerful debugging features to help you pinpoint the source of errors in your macro templates.
 
@@ -27,16 +27,18 @@ This utility function is designed to be called when a runtime error occurs in th
 *   **Contextual Snippets:** Displays snippets of both the generated code and the original macro template around the error location.
 *   **Clear Error Messages:** Provides human-readable hints to help you debug your macros more effectively.
 
-**Example: `tutorial/examples/10_debugging_demo.py`**
+**Example: `tutorial/examples/09_debugging_demo.py`**
 
 ```python
 import ast
 import textwrap
 from py_ast_templates import macro_template, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK
+from py_ast_templates.core import source_preserving_decorator
 from py_ast_templates.macro_system import MacroExpander
 from py_ast_templates.compiler import compile_ast, exec_ast
 from py_ast_templates.debug_utils import print_template_error_hint
 from py_ast_templates.registry import create_isolated_registry
+from py_ast_templates.quoting import quasi_quote_literal
 import sys
 import io
 from contextlib import redirect_stdout
@@ -44,25 +46,37 @@ from contextlib import redirect_stdout
 # Create an isolated registry for this example
 example_registry = create_isolated_registry("debugging_demo")
 
+@source_preserving_decorator
 @macro_template(registry=example_registry)
 def buggy_macro(divisor: int):
     """
     A macro that generates code with a potential ZeroDivisionError.
     """
+    with quasi_quote_literal() as generated_code:
+        def _generated_function():
+            result = 10 / divisor  # expected exception
+            print(f'Result: {result}')
+    
     with AST_ACCUMULATOR_BLOCK():
-        # This line will cause a ZeroDivisionError if divisor is 0
-        QUASI_QUOTE_BLOCK(f"result = 10 / {divisor}")
-        QUASI_QUOTE_BLOCK("print(f'Result: {result}')")
+        QUASI_QUOTE_BLOCK(generated_code)
+        # Also emit a call to execute the function
+        QUASI_QUOTE_BLOCK("_generated_function()")
 
+@source_preserving_decorator
 @macro_template(registry=example_registry)
 def another_buggy_macro(value: int):
     """
-    Another macro with a different type of error.
+    A macro that generates code with a potential TypeError.
     """
+    with quasi_quote_literal() as generated_code:
+        def _generated_function():
+            message = "Hello" + value  # expected exception
+            print(message)
+    
     with AST_ACCUMULATOR_BLOCK():
-        # This line will cause a TypeError if value is not a string
-        QUASI_QUOTE_BLOCK(f"message = 'Hello' + {value}")
-        QUASI_QUOTE_BLOCK("print(message)")
+        QUASI_QUOTE_BLOCK(generated_code)
+        # Also emit a call to execute the function
+        QUASI_QUOTE_BLOCK("_generated_function()")
 
 if __name__ == "__main__":
     print("--- Demonstrating Debugging Features ---")
@@ -73,10 +87,11 @@ if __name__ == "__main__":
     buggy_macro(0) # This call will cause an error
     """ ) 
     
-    expander_1 = MacroExpander(global_context=globals(), filepath="10_debugging_demo.py", macro_registry=example_registry)
+    expander_1 = MacroExpander(global_context=globals(), filepath="09_debugging_demo.py", macro_registry=example_registry)
     
     try:
         expanded_code_1, debug_info_1 = expander_1.expand_macros(macro_call_source_1)
+        
         print("\n--- Generated AST (Test 1) ---")
         generated_ast_1 = ast.parse(expanded_code_1)
         print(ast.dump(generated_ast_1, indent=4))
@@ -91,7 +106,7 @@ if __name__ == "__main__":
                 exec_ast(compiled_code_1, globals(), locals())
             except Exception as e:
                 print(f"\nCaught runtime error: {type(e).__name__}: {e}")
-                print_template_error_hint(e, expander_1, "10_debugging_demo.py")
+                print_template_error_hint(e, expander_1, __file__)
         output = f.getvalue()
         print(output)
 
@@ -104,7 +119,7 @@ if __name__ == "__main__":
     another_buggy_macro(123) # This call will cause an error
     """ )
     
-    expander_2 = MacroExpander(global_context=globals(), filepath="10_debugging_demo.py", macro_registry=example_registry)
+    expander_2 = MacroExpander(global_context=globals(), filepath="09_debugging_demo.py", macro_registry=example_registry)
     
     try:
         expanded_code_2, debug_info_2 = expander_2.expand_macros(macro_call_source_2)
@@ -122,18 +137,20 @@ if __name__ == "__main__":
                 exec_ast(compiled_code_2, globals(), locals())
             except Exception as e:
                 print(f"\nCaught runtime error: {type(e).__name__}: {e}")
-                print_template_error_hint(e, expander_2, "10_debugging_demo.py")
+                print_template_error_hint(e, expander_2, __file__)
         output = f.getvalue()
         print(output)
 
     except Exception as e:
         print(f"\nError during macro expansion (Test 2): {type(e).__name__}: {e}")
+    
+    print("\nDemo completed! The errors caught above demonstrate the debugging features.")
 ```
 
 **Explanation:**
 *   `buggy_macro` and `another_buggy_macro`: These macros generate code that will intentionally cause runtime errors (ZeroDivisionError and TypeError, respectively).
 *   `MacroExpander.expand_macros` returns `debug_info`: After expanding the macros, the `debug_info` object is available, containing all the necessary source mapping information.
 *   `try...except` blocks: The `if __name__ == "__main__":` block uses `try...except` to catch the runtime errors that occur when executing the generated code.
-*   `print_template_error_hint(e, expander_1, "10_debugging_demo.py")`: This is the core debugging utility. When an exception `e` is caught, `print_template_error_hint` is called. It uses the `debug_info` from the `expander` to map the line number in the generated code's traceback back to the corresponding line in the original `buggy_macro` or `another_buggy_macro` definition. It then prints a helpful message with code snippets from both the generated code and the macro template.
+*   `print_template_error_hint(e, expander_1, "09_debugging_demo.py")`: This is the core debugging utility. When an exception `e` is caught, `print_template_error_hint` is called. It uses the `debug_info` from the `expander` to map the line number in the generated code's traceback back to the corresponding line in the original `buggy_macro` or `another_buggy_macro` definition. It then prints a helpful message with code snippets from both the generated code and the macro template.
 
 This example demonstrates how to integrate the debugging utilities into your macro development workflow, allowing you to quickly identify and fix issues that arise in the generated code.

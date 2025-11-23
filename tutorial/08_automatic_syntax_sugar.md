@@ -1,4 +1,4 @@
-# Tutorial 9: Automatic Syntax Sugar with `auto_transform=True`
+# Tutorial 8: Automatic Syntax Sugar with `auto_transform=True`
 
 This tutorial introduces a powerful feature that simplifies macro development: automatic syntax sugar. By setting `auto_transform=True` on your `@macro_template` functions, calls to `@structure_template` functions within that macro will be automatically transformed into `QUASI_QUOTE_BLOCK` emissions. This significantly reduces boilerplate and makes your macro logic cleaner and more readable.
 
@@ -12,7 +12,7 @@ When `auto_transform=True` is applied to a `@macro_template`, the `MacroExpander
 *   **Enhanced Readability:** The macro code looks more like regular Python, improving understanding.
 *   **Applies to `@structure_template` Calls:** This feature specifically targets calls to functions decorated with `@structure_template`.
 
-**Example: `tutorial/examples/09_automatic_syntax_sugar_demo.py`**
+**Example: `tutorial/examples/08_automatic_syntax_sugar_demo.py`**
 
 ```python
 import ast
@@ -61,13 +61,19 @@ def auto_sugar_macro(name: str, initial_value: int):
         print_message_structure(f"Double value calculated: {initial_value * 2}")
 
 if __name__ == "__main__":
+    # Register structure templates and the macro
+    from py_ast_templates.registry import template_registry
+    template_registry.register_template("print_message_structure", print_message_structure)
+    template_registry.register_template("assign_value_structure", assign_value_structure)
+    template_registry.register_template("auto_sugar_macro", auto_sugar_macro)
+    
     print("--- Expanding 'auto_sugar_macro' ---")
     
     macro_call_source = textwrap.dedent("""
     auto_sugar_macro("ProcessorA", 10)
-    """ ) 
+    """)
     
-    expander = MacroExpander(global_context=globals(), filepath="09_automatic_syntax_sugar_demo.py")
+    expander = MacroExpander(global_context=globals(), filepath="08_automatic_syntax_sugar_demo.py")
     expanded_code, _ = expander.expand_macros(macro_call_source)
     
     print("\n--- Generated AST ---")
@@ -77,6 +83,7 @@ if __name__ == "__main__":
     print("\n--- Executing Generated Code ---")
     compiled_code = compile_ast(generated_ast)
     exec_ast(compiled_code, globals(), locals())
+    print("Example run successfully!")
 ```
 
 **Explanation:**

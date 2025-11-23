@@ -113,3 +113,4 @@ if __name__ == "__main__":
         print(f"\nError during macro expansion (Test 2): {type(e).__name__}: {e}")
     
     print("\nDemo completed! The errors caught above demonstrate the debugging features.")
+    print("Example run successfully!")

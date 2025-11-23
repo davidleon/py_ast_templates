@@ -30,20 +30,39 @@ def run_tutorial_example(script_path):
         success_indicator = "Example run successfully!" in result.stdout
         
         # Check for error indicators in the output
-        has_error_indicators = any([
-            "Error" in result.stdout or "Error" in result.stderr,
-            "Exception" in result.stdout or "Exception" in result.stderr,
-            "Traceback" in result.stdout or "Traceback" in result.stderr,
-            "ZeroDivisionError" in result.stdout or "ZeroDivisionError" in result.stderr,
-            "TypeError" in result.stdout or "TypeError" in result.stderr,
-            "NameError" in result.stdout or "NameError" in result.stderr,
-            "AttributeError" in result.stdout or "AttributeError" in result.stderr,
-            result.returncode != 0
-        ])
+        # Exclude files that are supposed to demonstrate error handling
+        is_debugging_demo = '09_debugging_demo.py' in script_name
+        
+        # For debugging demo, check for the specific source map issue
+        has_source_map_issue = "Could not find a source map entry" in result.stdout
+        
+        # For debugging demo, we expect to see error-related content as part of the demonstration
+        if is_debugging_demo:
+            has_error_indicators = any([
+                "Exception" in result.stdout or "Exception" in result.stderr,
+                "SyntaxError" in result.stdout or "SyntaxError" in result.stderr,
+                "ImportError" in result.stdout or "ImportError" in result.stderr,
+                "ModuleNotFoundError" in result.stdout or "ModuleNotFoundError" in result.stderr,
+                has_source_map_issue,  # This is the specific issue we want to catch
+                result.returncode != 0
+            ])
+        else:
+            has_error_indicators = any([
+                "Exception" in result.stdout or "Exception" in result.stderr,
+                "Traceback" in result.stdout or "Traceback" in result.stderr,
+                "ZeroDivisionError" in result.stdout or "ZeroDivisionError" in result.stderr,
+                "TypeError" in result.stdout or "TypeError" in result.stderr,
+                "NameError" in result.stdout or "NameError" in result.stderr,
+                "AttributeError" in result.stdout or "AttributeError" in result.stderr,
+                "SyntaxError" in result.stdout or "SyntaxError" in result.stderr,
+                "ImportError" in result.stdout or "ImportError" in result.stderr,
+                "ModuleNotFoundError" in result.stdout or "ModuleNotFoundError" in result.stderr,
+                result.returncode != 0
+            ])
         
         # Special case: Check for coroutine objects (expected behavior for async examples)
         has_coroutine_output = "<coroutine object" in result.stdout
-        is_capture_demo = "08_capture_code_block_demo.py" in script_name
+        is_capture_demo = "07_capture_code_block_demo.py" in script_name or "08_capture_code_block_demo.py" in script_name
         
         if result.returncode == 0 and success_indicator:
             # Check if there are error indicators (excluding coroutine objects for the capture demo)

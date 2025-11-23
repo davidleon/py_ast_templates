@@ -113,7 +113,8 @@ class MacroExpander(ast.NodeTransformer):
             entry = SourceMapEntry(
                 template_name=macro_name,
                 template_line=original_line,
-                generated_line=generated_line
+                generated_line=generated_line,
+                template_file=original_filepath
             )
             entries.append(entry)
         

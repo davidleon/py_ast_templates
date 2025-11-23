@@ -15,56 +15,59 @@ The `CAPTURE_CODE` context manager, when used within an `AST_ACCUMULATOR_BLOCK`,
 
 ```python
 import ast
-from py_ast_templates import macro_template, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK, CAPTURE_CODE
-from py_ast_templates.transformer import TemplateASTTransformer
+import textwrap
+from py_ast_templates import macro_template, CAPTURE_CODE, QUASI_QUOTE_BLOCK, AST_ACCUMULATOR_BLOCK, quasi_quote_literal # Added quasi_quote_literal
+from py_ast_templates.macro_system import MacroExpander
 from py_ast_templates.compiler import compile_ast, exec_ast
 
 @macro_template
-def simple_capture_macro(value: int):
+def my_macro_with_capture_code():
     """
-    Demonstrates capturing multiple statements using CAPTURE_CODE.
+    Demonstrates using CAPTURE_CODE context manager.
     """
     with AST_ACCUMULATOR_BLOCK():
-        # Using CAPTURE_CODE to automatically capture multiple statements
-        with CAPTURE_CODE():
-            print(f"Starting calculation with value: {value}")
+        # CAPTURE_CODE automatically captures the AST of the statements inside the block
+        # and splices them into the accumulator.
+        with CAPTURE_CODE(auto_capture=True):
+            print("--- Start of captured block ---")
+            value = 10
             result = value * 2 + 5
-            if result > 10:
-                print(f"Result {result} is greater than 10.")
-            else:
-                print(f"Result {result} is not greater than 10.")
-            final_message = "Calculation complete."
-            print(final_message)
+            print(f"Result is: {result}")
+            
+            def inner_helper(x):
+                return x * x
+            
+            print(f"Square of 5 is: {inner_helper(5)}")
+            print("--- End of captured block ---")
 
-        # You can still mix with explicit QUASI_QUOTE_BLOCK calls if needed
-        with QUASI_QUOTE_BLOCK():
-            print("This message was added with an explicit QUASI_QUOTE_BLOCK.")
+        # You can still use explicit QUASI_QUOTE_BLOCK if needed
+        with quasi_quote_literal() as explicit_quoted_nodes: # Fixed this part
+            print("This is explicitly quoted.")
+        QUASI_QUOTE_BLOCK(explicit_quoted_nodes) # Fixed this part
 
 if __name__ == "__main__":
-    print("--- Expanding 'simple_capture_macro' with value = 3 ---")
-    transformer_low = TemplateASTTransformer(template_name='simple_capture_macro', user_args={'value': 3})
-    generated_ast_low = transformer_low.transform()
-    print("\n--- Generated AST (value = 3) ---")
-    print(ast.dump(generated_ast_low, indent=4))
-    print("\n--- Executing Generated Code (value = 3) ---")
-    compiled_code_low = compile_ast(generated_ast_low)
-    exec_ast(compiled_code_low)
+    print("--- Expanding 'my_macro_with_capture_code' ---")
+    
+    macro_call_source = textwrap.dedent("""
+    my_macro_with_capture_code()
+    """)
+    
+    expander = MacroExpander(global_context=globals(), filepath="05_capture_code_demo.py")
+    expanded_code, _ = expander.expand_macros(macro_call_source)
+    expander.expand_and_execute(macro_call_source,direct_ast_debug=True)
+    print("\n--- Generated AST ---")
+    generated_ast = ast.parse(expanded_code)
+    print(ast.dump(generated_ast, indent=4))
 
-    print("\n" + "="*50 + "\n")
-
-    print("--- Expanding 'simple_capture_macro' with value = 10 ---")
-    transformer_high = TemplateASTTransformer(template_name='simple_capture_macro', user_args={'value': 10})
-    generated_ast_high = transformer_high.transform()
-    print("\n--- Generated AST (value = 10) ---")
-    print(ast.dump(generated_ast_high, indent=4))
-    print("\n--- Executing Generated Code (value = 10) ---")
-    compiled_code_high = compile_ast(generated_ast_high)
-    exec_ast(compiled_code_high)
+    print("\n--- Executing Generated Code ---")
+    compiled_code = compile_ast(generated_ast)
+    exec_ast(compiled_code, globals(), locals())
+    print("Example run successfully!")
 ```
 
 **Explanation:**
-*   `with CAPTURE_CODE():`: This block encloses several Python statements. Instead of manually writing `with QUASI_QUOTE_BLOCK():` for each `print` or assignment, `CAPTURE_CODE` handles it automatically.
-*   The entire block of code inside `CAPTURE_CODE` is parsed into a list of AST nodes, and these nodes are then added to the `AST_ACCUMULATOR_BLOCK` for the `simple_capture_macro`.
-*   The example also shows that you can still use `QUASI_QUOTE_BLOCK` explicitly alongside `CAPTURE_CODE` if you need finer-grained control over specific AST insertions.
+*   `with CAPTURE_CODE(auto_capture=True):`: This block encloses several Python statements. Instead of manually writing `with QUASI_QUOTE_BLOCK():` for each `print` or assignment, `CAPTURE_CODE` handles it automatically.
+*   The entire block of code inside `CAPTURE_CODE` is parsed into a list of AST nodes, and these nodes are then added to the `AST_ACCUMULATOR_BLOCK` for the `my_macro_with_capture_code`.
+*   The example also shows that you can still use `QUASI_QUOTE_BLOCK` and `quasi_quote_literal` explicitly alongside `CAPTURE_CODE` if you need finer-grained control over specific AST insertions.
 
 `CAPTURE_CODE` is ideal for situations where you want to insert a sequence of Python statements into the generated code without the overhead of explicit AST construction or repeated `QUASI_QUOTE_BLOCK` calls, making macro definitions cleaner and more readable.
